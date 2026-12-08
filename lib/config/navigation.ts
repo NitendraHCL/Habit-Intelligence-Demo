@@ -60,9 +60,9 @@ export const navigation: NavItem[] = [
     icon: ClipboardCheck,
     walkthroughId: "nav-ahc",
     children: [
-      { label: "Utilisation", href: "https://facility.habithealth.com/health-dashboard", icon: BarChart3, external: true },
-      { label: "Comparison Insights", href: "https://facility.habithealth.com/health-dashboard/comparison", icon: BarChart3, external: true },
-      { label: "Action Plan", href: "https://facility.habithealth.com/health-dashboard/action-plan", icon: ListChecks, external: true },
+      { label: "Utilisation", href: "https://corporate-dashboard-clone.vercel.app/", icon: BarChart3, external: true },
+      { label: "Comparison Insights", href: "https://corporate-dashboard-clone.vercel.app/", icon: BarChart3, external: true },
+      { label: "Action Plan", href: "https://corporate-dashboard-clone.vercel.app/", icon: ListChecks, external: true },
     ],
   },
   {

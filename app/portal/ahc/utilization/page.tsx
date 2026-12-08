@@ -4,7 +4,7 @@ import { useEffect } from "react";
 import { Loader2 } from "lucide-react";
 
 const EXTERNAL_URL =
-  "https://facility.habithealth.com/patient-registration/patient_tab/list?tab_0=patient&p__no=0";
+  "https://corporate-dashboard-clone.vercel.app/";
 
 export default function AHCUtilizationPage() {
   useEffect(() => {
