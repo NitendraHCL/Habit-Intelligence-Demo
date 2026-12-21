@@ -640,7 +640,7 @@ export function getReferral(cugCode: string) {
   // Specialty details with inClinicConsults
   const specialtyDetails = allRefEntries.slice(0, 10).map(([spec, count]) => {
     const avail = isInClinic(spec);
-    const rate = avail ? (55 + Math.round(Math.random() * 25)) : 0; // deterministic enough via order
+    const rate = avail ? 65 : 0; // deterministic enough via order
     const convRate = avail ? Math.min(Math.round(40 + count % 35), 85) : 0;
     const inClinicConsults = avail ? Math.round(count * convRate / 100) : 0;
     if (avail) { availableTotal += count; convertedTotal += inClinicConsults; }

@@ -1,7 +1,7 @@
 "use client";
 
-import { T, CHART_PALETTE, CHART_PALETTE_EXTENDED, HEATMAP_GRADIENT } from "@/lib/ui/theme";
-import { useState, useMemo, useEffect } from "react";
+import { T, HEATMAP_GRADIENT } from "@/lib/ui/theme";
+import { useState, useMemo, useEffect, useRef, useCallback } from "react";
 import dynamic from "next/dynamic";
 import { useDashboardData } from "@/lib/hooks/useDashboardData";
 import { useAuth } from "@/lib/contexts/auth-context";
@@ -14,7 +14,9 @@ import {
 import { Calendar } from "@/components/ui/calendar";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { ChartComments, type ChartComment } from "@/components/ui/chart-comments";
+import { Input } from "@/components/ui/input";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { ChartComments } from "@/components/ui/chart-comments";
 import {
   Info,
   Maximize2,
@@ -22,12 +24,17 @@ import {
   CalendarDays,
   X,
   ChevronDown,
+  Table2,
+  BarChart3,
+  RotateCcw,
+  FileSpreadsheet,
 } from "lucide-react";
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { PageDownload } from "@/components/shared/PageDownload";
 import {
   AreaChart,
   Area,
@@ -47,10 +54,10 @@ import { format } from "date-fns";
 import { AskAIButton } from "@/components/ai/AskAIButton";
 import { PageGlanceBox } from "@/components/dashboard/PageGlanceBox";
 import { ResetFilter } from "@/components/ui/reset-filter";
-import { NotificationsBell } from "@/components/NotificationsBell";
-import { PageDownload } from "@/components/shared/PageDownload";
+import { ConfigurePanel } from "@/components/admin/ConfigurePanel";
 
-const ReactECharts = dynamic(() => import("echarts-for-react"), { ssr: false });
+const ReactEChartsBase = dynamic(() => import("echarts-for-react"), { ssr: false });
+const ReactECharts = ReactEChartsBase as any;
 
 
 const MATRIX_COLORS = HEATMAP_GRADIENT;
@@ -73,23 +80,49 @@ function formatNum(n: number): string {
   return String(n);
 }
 
+// Shared specialty palette — matches Utilization page so the same specialty
+// renders in the same color across both pages.
+const SPECIALTY_COLORS: Record<string, string> = {
+  "General Physician": "#4f46e5", Dietetics: "#6366f1", "Internal Medicine": "#0d9488",
+  Dental: "#14b8a6", Physiotherapy: "#8b5cf6", Cardiology: "#a78bfa",
+  Dermatology: "#818cf8", ENT: "#7c3aed", Ophthalmology: "#c4b5fd",
+  Nutrition: "#34d399", Others: "#a1a1aa",
+};
+const TREEMAP_COLORS = [
+  "#4f46e5", "#6366f1", "#818cf8", "#0d9488", "#14b8a6", "#7c3aed",
+  "#8b5cf6", "#a78bfa", "#06b6d4", "#34d399", "#a1a1aa", "#c4b5fd",
+];
+
 // ─── Accent Bar ───
 function AccentBar({ color = "#4f46e5", colorEnd }: { color?: string; colorEnd?: string }) {
   return <div className="w-10 h-1 rounded-sm mb-3.5" style={{ background: `linear-gradient(90deg, ${color}, ${colorEnd || color})` }} />;
 }
 
 // ─── Card ───
+/** Optional tabular view of a chart's data. When passed to CVCard a
+ *  Chart/Table toggle appears in the header and the table renders in place
+ *  of the chart. `controls` renders above the table (e.g. a filter dropdown);
+ *  rows flagged `__group` render as a bold total band. */
+type CVTableData = {
+  columns: { key: string; label: string; align?: "left" | "right" }[];
+  rows: Record<string, React.ReactNode>[];
+  controls?: React.ReactNode;
+};
+
 function CVCard({
-  children, className = "", accentColor, title, subtitle, tooltipText, expandable = true, comments, chartData, chartTitle, chartDescription,
+  children, className = "", accentColor, title, subtitle, tooltipText, expandable = true, chartId, chartData, chartTitle, chartDescription, tableData,
 }: {
   children: React.ReactNode; className?: string; accentColor?: string;
-  title?: string; subtitle?: string; tooltipText?: string; expandable?: boolean; comments?: ChartComment[];
+  title?: string; subtitle?: string; tooltipText?: string; expandable?: boolean; chartId?: string;
   chartData?: unknown; chartTitle?: string; chartDescription?: string;
+  tableData?: CVTableData | null;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const [view, setView] = useState<"chart" | "table">("chart");
+  const showTable = !!tableData && view === "table";
   return (
     <div
-      className={`bg-white rounded-2xl overflow-hidden transition-all h-full flex flex-col ${expanded ? "col-span-full" : ""} ${className}`}
+      className={`bg-white rounded-2xl overflow-hidden transition-all hover:-translate-y-px h-full flex flex-col ${expanded ? "col-span-full" : ""} ${className}`}
       style={{ border: `1px solid ${T.border}`, boxShadow: T.cardShadow }}
     >
       {(title || accentColor) && (
@@ -110,8 +143,18 @@ function CVCard({
                 {subtitle && <p className="text-[13px] mt-0.5" style={{ color: T.textSecondary }}>{subtitle}</p>}
               </div>
               <div className="flex items-center gap-1 shrink-0 ml-2">
-                {!!chartData && <AskAIButton title={chartTitle || title || ""} description={chartDescription} data={chartData} kamComments={comments} />}
-                {comments && comments.length > 0 && <ChartComments comments={comments} />}
+                {tableData && (
+                  <div className="inline-flex rounded-lg p-0.5 mr-0.5" style={{ backgroundColor: T.borderLight }}>
+                    <button onClick={() => setView("chart")} title="Chart view" className={`flex items-center justify-center h-6 w-6 rounded-md transition-all ${view === "chart" ? "bg-white shadow-sm" : ""}`} style={{ color: view === "chart" ? T.textPrimary : T.textMuted }}>
+                      <BarChart3 size={13} />
+                    </button>
+                    <button onClick={() => setView("table")} title="Table view" className={`flex items-center justify-center h-6 w-6 rounded-md transition-all ${view === "table" ? "bg-white shadow-sm" : ""}`} style={{ color: view === "table" ? T.textPrimary : T.textMuted }}>
+                      <Table2 size={13} />
+                    </button>
+                  </div>
+                )}
+                {!!chartData && <AskAIButton title={chartTitle || title || ""} description={chartDescription} data={chartData} />}
+                {chartId && <ChartComments comments={[]} />}
                 {expandable && (
                   <Button variant="ghost" size="icon" className="h-7 w-7" style={{ color: T.textMuted }} onClick={() => setExpanded(!expanded)}>
                     {expanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
@@ -122,7 +165,39 @@ function CVCard({
           )}
         </div>
       )}
-      <div data-chart-body className="px-6 pb-5 flex-1 flex flex-col">{children}</div>
+      <div className="px-6 pb-5 flex-1 flex flex-col">
+        {showTable ? (
+          <div>
+            {tableData!.controls}
+            <div className="overflow-auto" style={{ maxHeight: expanded ? undefined : 420 }}>
+              <table className="w-full text-[12px]" style={{ borderCollapse: "collapse" }}>
+                <thead>
+                  <tr style={{ borderBottom: `1px solid ${T.border}` }}>
+                    {tableData!.columns.map((c) => (
+                      <th key={c.key} className={`py-2 px-3 font-semibold whitespace-nowrap ${c.align === "right" ? "text-right" : "text-left"}`} style={{ color: T.textSecondary }}>{c.label}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {tableData!.rows.map((row, i) => {
+                    const isGroup = !!(row as Record<string, unknown>).__group;
+                    return (
+                      <tr key={i} style={{ borderBottom: `1px solid ${T.borderLight}`, backgroundColor: isGroup ? "#F5F6FA" : undefined }}>
+                        {tableData!.columns.map((c) => (
+                          <td key={c.key} className={`py-2 px-3 tabular-nums ${c.align === "right" ? "text-right" : "text-left"} ${isGroup ? "font-bold" : ""}`} style={{ color: isGroup ? T.textPrimary : T.textSecondary }}>{row[c.key]}</td>
+                        ))}
+                      </tr>
+                    );
+                  })}
+                  {tableData!.rows.length === 0 && (
+                    <tr><td colSpan={tableData!.columns.length} className="py-6 text-center text-[13px]" style={{ color: T.textMuted }}>No data for the selected filters.</td></tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ) : children}
+      </div>
     </div>
   );
 }
@@ -137,10 +212,13 @@ function WarmSection({ children, className = "" }: { children: React.ReactNode; 
 }
 
 // ─── Insight Box ───
+// mt-auto pushes the box to the bottom of its flex parent so every chart's
+// insight blob sits at the same height across a row, regardless of the
+// chart visualization above it.
 function InsightBox({ text }: { text: string }) {
   return (
     <div className="mt-auto pt-4">
-      <div className="rounded-[14px] px-4 py-3 text-[12px] leading-relaxed" style={{ backgroundColor: "#eef2ff", border: "1px solid #c7d2fe", color: "#3730a3" }}>
+      <div className="rounded-[14px] px-4 py-3.5 text-[12px] leading-[1.7] font-medium" style={{ backgroundColor: "#eef2ff", border: "1px solid #c7d2fe", color: "#3730a3" }}>
         {text}
       </div>
     </div>
@@ -168,21 +246,21 @@ function FilterMultiSelect({ label, options, selected, onChange }: {
           <ChevronDown size={13} style={{ color: T.textMuted }} />
         </button>
       </PopoverTrigger>
-      <PopoverContent className="w-52 p-2" align="start">
+      <PopoverContent className="w-64 max-w-[280px] p-2 overflow-hidden" align="start">
         <div className="flex items-center justify-between mb-1.5 px-1">
           <span className="text-[12px] font-bold font-[var(--font-inter)]" style={{ color: T.textPrimary }}>{label}</span>
           {selected.length > 0 && (
             <button onClick={() => onChange([])} className="text-[10px] font-medium hover:underline" style={{ color: T.coral }}>Clear</button>
           )}
         </div>
-        <ScrollArea className="max-h-52">
-          <div className="space-y-0.5">
+        <ScrollArea className="h-52 overflow-hidden">
+          <div className="space-y-0.5 pr-2">
             {options.map((opt) => (
-              <label key={opt} className="flex items-center gap-2 px-1.5 py-1.5 rounded-lg hover:bg-gray-50 cursor-pointer text-[12px]" style={{ color: T.textPrimary }}>
+              <label key={opt} className="flex items-start gap-2 px-1.5 py-1.5 rounded-lg hover:bg-gray-50 cursor-pointer text-[12px]" style={{ color: T.textPrimary }}>
                 <Checkbox checked={selected.includes(opt)} onCheckedChange={() =>
                   onChange(selected.includes(opt) ? selected.filter((s) => s !== opt) : [...selected, opt])
-                } className="h-3.5 w-3.5" />
-                {opt}
+                } className="h-3.5 w-3.5 mt-0.5 shrink-0" />
+                <span className="break-words leading-snug min-w-0 flex-1">{opt}</span>
               </label>
             ))}
           </div>
@@ -221,21 +299,14 @@ function ActiveFilterChips({
 
 // ─── Filter Options (defaults — overridden by /api/filters) ───
 
-const BAR_SPEC_COLORS: Record<string, string> = {
-  Cardiology: CHART_PALETTE[0], Endocrinology: CHART_PALETTE[1], Physiotherapy: CHART_PALETTE[2],
-  "Internal Medicine": CHART_PALETTE[3], Dietary: CHART_PALETTE[4], Orthopaedics: CHART_PALETTE[5],
-  Dermatology: CHART_PALETTE[6], Neurology: CHART_PALETTE[7], Psychiatry: CHART_PALETTE[8],
-  Ophthalmology: CHART_PALETTE[9], Dental: CHART_PALETTE_EXTENDED[10], Gastroenterology: CHART_PALETTE_EXTENDED[11],
-};
-
 // ─── Main Page ───
 export default function ReferralAnalyticsPage() {
-  const { activeClientId } = useAuth();
+  const { activeClientId, assignedClients } = useAuth();
+  const activeClient = assignedClients.find((c) => c.id === activeClientId);
   const [dateRange, setDateRange] = useState<{ from: Date; to: Date }>({
     from: new Date(2024, 0, 1),
-    to: new Date(2026, 2, 31),
+    to: new Date(2026, 3, 10),
   });
-  const [dateOpen, setDateOpen] = useState(false);
 
   const [pageFilters, setPageFilters] = useState({
     ageGroups: [] as string[],
@@ -247,8 +318,9 @@ export default function ReferralAnalyticsPage() {
   // "applied" state — what's actually sent to the API (only updates on Apply click)
   const [appliedDateRange, setAppliedDateRange] = useState<{ from: Date; to: Date }>({
     from: new Date(2024, 0, 1),
-    to: new Date(2026, 2, 31),
+    to: new Date(2026, 3, 10),
   });
+  useEffect(() => { setDateRange(appliedDateRange); }, [appliedDateRange]);
   const [appliedFilters, setAppliedFilters] = useState({
     ageGroups: [] as string[],
     genders: [] as string[],
@@ -281,26 +353,11 @@ export default function ReferralAnalyticsPage() {
       .catch(() => {});
   }, [activeClientId]);
 
-  const [matrixYear, setMatrixYear] = useState<string>("");
   const [matrixView, setMatrixView] = useState<"absolute" | "percent">("absolute");
-  const [viewMode, setViewMode] = useState<"current" | "future">("current");
-  const [viewModeLoc, setViewModeLoc] = useState<"current" | "future">("current");
-  const [trendView, setTrendView] = useState<"monthly" | "yearly">("monthly");
-
-  // When the applied date range is ≤ 31 days, show the "Daily" label on the
-  // monthly toggle button (mirrors the OHC Utilization Visit Trends chart).
-  const isDailyView = useMemo(() => {
-    const days = Math.round((appliedDateRange.to.getTime() - appliedDateRange.from.getTime()) / 86400000) + 1;
-    return days > 0 && days <= 31;
-  }, [appliedDateRange]);
+  const [openSpecs, setOpenSpecs] = useState<Record<string, boolean>>({});
   const [previewConfig, setPreviewConfig] = useState<import("@/lib/types/dashboard-config").PageConfig | null>(null);
   const isPreview = previewConfig !== null;
-  const isChartVisible = (chartId: string) => {
-    if (!previewConfig) return true;
-    const cc = previewConfig.charts[chartId];
-    if (!cc) return true;
-    return cc.visible;
-  };
+  const isChartVisible = (chartId: string) => previewConfig?.charts?.[chartId]?.visible !== false;
 
   const extraParams = useMemo(() => {
     const p: Record<string, string> = {};
@@ -313,15 +370,57 @@ export default function ReferralAnalyticsPage() {
     return p;
   }, [appliedDateRange, appliedFilters]);
 
-  const { data, isLoading, isValidating } = useDashboardData("ohc/referral", extraParams);
+  const { data, isLoading, isValidating, refresh, isRefreshing } = useDashboardData<any>("ohc/referral", extraParams);
+  const [showRefreshToast, setShowRefreshToast] = useState(false);
+  const [othersModalOpen, setOthersModalOpen] = useState(false);
+  const [othersSearch, setOthersSearch] = useState("");
+  const [trendView, setTrendView] = useState<"monthly" | "yearly">("monthly");
+  // Expanded years in the Referral Trends table view (year → months drill-down).
+  const [expandedTrendYears, setExpandedTrendYears] = useState<Set<string>>(new Set());
+
+  // Referral Demographics sunburst — drill+reset (mirrors the OHC
+  // Utilization Demographic Consult Breakdown chart).
+  const referralSunburstRef = useRef<any>(null);
+  const [referralSunburstDrilled, setReferralSunburstDrilled] = useState(false);
+  const handleReferralSunburstReset = useCallback(() => {
+    const instance = referralSunburstRef.current?.getEchartsInstance();
+    if (instance) {
+      instance.dispatchAction({ type: "sunburstRootToNode", targetNodeId: undefined });
+    }
+    setReferralSunburstDrilled(false);
+  }, []);
+
+  // When the applied date range is ≤ 31 days, the API returns trend points
+  // bucketed by day (YYYY-MM-DD) instead of month (YYYY-MM). Mirror the same
+  // toggle behaviour Visit Trends uses on /portal/ohc/utilization.
+  const isDailyView = useMemo(() => {
+    const days = Math.round((appliedDateRange.to.getTime() - appliedDateRange.from.getTime()) / 86400000) + 1;
+    return days > 0 && days <= 31;
+  }, [appliedDateRange]);
 
   const d = data as any;
   const kpis = d?.kpis;
   const charts = d?.charts;
 
+  // The /api/ohc/referral response now ships its own filterOptions for
+  // locations + specialties (sourced from agg_referral_matrix so dropdown
+  // values always match what's actually filterable). When those arrive,
+  // overlay them on top of whatever /api/filters provided — without
+  // disturbing genders/ageGroups, which still come from /api/filters.
+  useEffect(() => {
+    const apiLocs: string[] | undefined = d?.filterOptions?.locations;
+    const apiSpecs: string[] | undefined = d?.filterOptions?.specialties;
+    if (!apiLocs && !apiSpecs) return;
+    setFilterOptions((prev) => ({
+      ...prev,
+      ...(apiLocs && apiLocs.length ? { locations: apiLocs } : {}),
+      ...(apiSpecs && apiSpecs.length ? { specialties: apiSpecs } : {}),
+    }));
+  }, [d?.filterOptions?.locations, d?.filterOptions?.specialties]);
+
   // Roll the per-period referral trends into per-year totals + YoY % deltas.
-  // Period from the API is "YYYY-MM" (or "YYYY-MM-DD" for short ranges), so
-  // year is the first 4 chars regardless of bucket size.
+  // Period from the API is now machine format ("YYYY-MM" or "YYYY-MM-DD"),
+  // so year is the first 4 chars regardless of bucket size.
   const referralYearlyTrends = useMemo(() => {
     const trends = (charts?.referralTrends || []) as Array<{ period: string; totalReferrals?: number; inClinicConversions?: number }>;
     if (trends.length === 0) {
@@ -336,9 +435,9 @@ export default function ReferralAnalyticsPage() {
       byYear[yr].conversions += t.inClinicConversions || 0;
     }
     const currentYear = String(new Date().getFullYear());
-    const yrs = Object.keys(byYear).sort();
-    return yrs.map((yr, i) => {
-      const prev = i > 0 ? byYear[yrs[i - 1]] : null;
+    const years = Object.keys(byYear).sort();
+    return years.map((yr, i) => {
+      const prev = i > 0 ? byYear[years[i - 1]] : null;
       const yoy = prev && prev.totalReferrals > 0
         ? Math.round(((byYear[yr].totalReferrals - prev.totalReferrals) / prev.totalReferrals) * 100)
         : null;
@@ -376,10 +475,35 @@ export default function ReferralAnalyticsPage() {
     setAppliedFilters({ ...pageFilters });
   };
 
-  // Matrix data
-  const years: string[] = charts?.matrixYears || [];
-  const activeYear = matrixYear || years[years.length - 1] || "";
-  const matrixData: Array<{ referredFrom: string; referredTo: string; count: number }> = charts?.matrixByYear?.[activeYear] || [];
+  // ─── Excel export: every data cut on the page → one styled workbook ───
+  const [isExporting, setIsExporting] = useState(false);
+  const handleExcelExport = async () => {
+    if (!charts || isExporting) return;
+    setIsExporting(true);
+    try {
+      const { exportReferralWorkbook } = await import("@/lib/exports/referral-excel");
+      const fmtDate = (dt: Date) => format(dt, "yyyy-MM-dd");
+      await exportReferralWorkbook({
+        charts,
+        kpis,
+        meta: {
+          clientName: activeClient?.cugName,
+          cugCode: activeClient?.cugCode ?? undefined,
+          dateFrom: fmtDate(appliedDateRange.from),
+          dateTo: fmtDate(appliedDateRange.to),
+          generatedAt: new Date().toISOString(),
+          filters: appliedFilters,
+        },
+      });
+    } catch (e) {
+      console.error("Excel export failed:", e);
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  // Matrix data (full selected date range)
+  const matrixData: Array<{ referredFrom: string; referredTo: string; count: number }> = charts?.matrix || [];
 
   const referringSpecs = [...new Set(matrixData.map((m) => m.referredFrom))];
   const referredSpecs = [...new Set(matrixData.map((m) => m.referredTo))];
@@ -395,12 +519,28 @@ export default function ReferralAnalyticsPage() {
     rowTotals[from] = referredSpecs.reduce((s, to) => s + (matrixLookup[`${from}|${to}`] || 0), 0);
   });
 
-  // Specialty detail filter: Current State shows only in-clinic specialties; Future View shows all.
+  // Specialty details — external-only specialties are hidden on this page
+  // (external data is out of scope for now), so the table only shows
+  // specialties available in-clinic.
   const filteredSpecDetails = useMemo(() => {
     const details: any[] = charts?.specialtyDetails || [];
-    if (viewMode === "current") return details.filter((s: any) => s.isAvailableInClinic);
-    return details;
-  }, [charts?.specialtyDetails, viewMode]);
+    return details
+      .filter((s: any) => s.isAvailableInClinic)
+      // Rank by actual in-clinic conversions first, then referral volume as a
+      // tiebreaker — so high-converting specialties surface at the top and
+      // 0%-conversion specialties sink to the bottom (no longer above better
+      // converters just because they had more referrals).
+      .sort((a: any, b: any) =>
+        (b.inClinicConsults || 0) - (a.inClinicConsults || 0) ||
+        (b.referrals || 0) - (a.referrals || 0)
+      );
+  }, [charts?.specialtyDetails]);
+
+  // Max referrals — drives the relative-volume mini bar in the table
+  const maxSpecRefs = useMemo(
+    () => filteredSpecDetails.reduce((m: number, s: any) => Math.max(m, s.referrals || 0), 0) || 1,
+    [filteredSpecDetails]
+  );
 
   // Demographics data for polar radial
   const demoData: Array<{ ageGroup: string; male: number; female: number }> = charts?.demographics || [];
@@ -409,6 +549,13 @@ export default function ReferralAnalyticsPage() {
   // Location stacked bar
   const topBarSpecs: string[] = charts?.topBarSpecialties || [];
   const specAvailability: Record<string, boolean> = charts?.specAvailability || {};
+  const locationBySpecialtyData = (charts?.locationBySpecialty || []).map((r: any) => ({
+    ...r,
+    __total: topBarSpecs.reduce((s: number, k: string) => s + (Number(r[k]) || 0), 0),
+  }));
+  const realClinicCount = locationBySpecialtyData.filter((r: any) => r.location !== "Others").length;
+  const clinicChartMode: "bar" | "heatmap" | "specialtyOnly" =
+    realClinicCount <= 1 ? "specialtyOnly" : realClinicCount < 5 ? "heatmap" : "bar";
 
   if (!d && isLoading) {
     return (
@@ -420,6 +567,150 @@ export default function ReferralAnalyticsPage() {
     );
   }
 
+  // ── Table-view data for each chart (Chart ⇄ Table toggle) — PLAIN CONSTS
+  // (not hooks) since they sit after the loading early-return above. ───────
+  const pctOf = (n: number, of: number) => (of > 0 ? `${Math.round((n / of) * 100)}%` : "0%");
+
+  // Referral Trends: clubbed by year (bold, clickable band); click a year to
+  // drill into its months. period is "YYYY-MM" (or "YYYY-MM-DD" for short
+  // ranges) — both group cleanly into year → month.
+  const MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const toggleTrendYear = (y: string) => setExpandedTrendYears((prev) => {
+    const next = new Set(prev);
+    if (next.has(y)) next.delete(y); else next.add(y);
+    return next;
+  });
+  const referralTrendsTable: CVTableData = (() => {
+    const items = (charts?.referralTrends || []) as any[];
+    const byYear: Record<string, { ref: number; conv: number; months: Record<string, { ref: number; conv: number }> }> = {};
+    for (const t of items) {
+      const period = String(t.period || "");
+      const year = period.slice(0, 4);
+      const monthKey = period.slice(0, 7); // YYYY-MM
+      if (!year) continue;
+      if (!byYear[year]) byYear[year] = { ref: 0, conv: 0, months: {} };
+      const ref = Number(t.totalReferrals || 0), conv = Number(t.inClinicConversions || 0);
+      byYear[year].ref += ref; byYear[year].conv += conv;
+      if (!byYear[year].months[monthKey]) byYear[year].months[monthKey] = { ref: 0, conv: 0 };
+      byYear[year].months[monthKey].ref += ref; byYear[year].months[monthKey].conv += conv;
+    }
+    const rows: Record<string, React.ReactNode>[] = [];
+    for (const y of Object.keys(byYear).sort()) {
+      const yd = byYear[y];
+      const isOpen = expandedTrendYears.has(y);
+      rows.push({
+        __group: true,
+        period: (
+          <button onClick={() => toggleTrendYear(y)} className="flex items-center gap-1.5 font-bold" style={{ color: T.textPrimary }}>
+            <ChevronDown size={12} style={{ transform: isOpen ? "none" : "rotate(-90deg)", transition: "transform .15s" }} />
+            {y}
+          </button>
+        ),
+        referrals: formatNum(yd.ref), converted: formatNum(yd.conv), rate: pctOf(yd.conv, yd.ref),
+      });
+      if (isOpen) {
+        for (const mk of Object.keys(yd.months).sort()) {
+          const md = yd.months[mk];
+          const label = `${MONTH_ABBR[Number(mk.slice(5, 7)) - 1] || mk} ${y}`;
+          rows.push({
+            period: <span style={{ paddingLeft: 22 }}>{label}</span>,
+            referrals: formatNum(md.ref), converted: formatNum(md.conv), rate: pctOf(md.conv, md.ref),
+          });
+        }
+      }
+    }
+    return {
+      columns: [
+        { key: "period", label: "Year", align: "left" },
+        { key: "referrals", label: "Referrals", align: "right" },
+        { key: "converted", label: "Converted", align: "right" },
+        { key: "rate", label: "Conversion %", align: "right" },
+      ], rows,
+    };
+  })();
+
+  // In-Clinic Specialty Conversion: specialty referrals / conversions / rate.
+  const specialtyConversionTable: CVTableData = (() => {
+    const items = filteredSpecDetails as any[];
+    const rows: Record<string, React.ReactNode>[] = items.map((s) => ({
+      specialty: s.specialty, referrals: formatNum(s.referrals),
+      conversions: formatNum(s.inClinicConsults), rate: `${s.conversionRate}%`,
+    }));
+    const tr = items.reduce((a, s) => a + Number(s.referrals || 0), 0);
+    const tc = items.reduce((a, s) => a + Number(s.inClinicConsults || 0), 0);
+    rows.push({ __group: true, specialty: "Total", referrals: formatNum(tr), conversions: formatNum(tc), rate: pctOf(tc, tr) });
+    return {
+      columns: [
+        { key: "specialty", label: "Specialty", align: "left" },
+        { key: "referrals", label: "Referrals", align: "right" },
+        { key: "conversions", label: "Conversions", align: "right" },
+        { key: "rate", label: "Conversion %", align: "right" },
+      ], rows,
+    };
+  })();
+
+  // Referral Matrix (active year): From → To pathways, ranked by volume.
+  const matrixTable: CVTableData = (() => {
+    const items = [...matrixData].sort((a, b) => b.count - a.count);
+    const rows: Record<string, React.ReactNode>[] = items.map((m) => ({
+      from: m.referredFrom, to: m.referredTo, count: formatNum(m.count),
+    }));
+    const total = items.reduce((a, m) => a + Number(m.count || 0), 0);
+    rows.push({ __group: true, from: "Total", to: "", count: formatNum(total) });
+    return {
+      columns: [
+        { key: "from", label: "Referred From", align: "left" },
+        { key: "to", label: "Referred To", align: "left" },
+        { key: "count", label: "Referrals", align: "right" },
+      ], rows,
+    };
+  })();
+
+  // Referral Demographics: crosstab age group × gender (+ totals).
+  const demoTable: CVTableData = (() => {
+    let tm = 0, tf = 0;
+    const rows: Record<string, React.ReactNode>[] = (demoData || []).map((dd) => {
+      const male = Number(dd.male || 0), female = Number(dd.female || 0);
+      tm += male; tf += female;
+      return { ageGroup: dd.ageGroup, male: formatNum(male), female: formatNum(female), total: formatNum(male + female) };
+    });
+    rows.push({ __group: true, ageGroup: "Total", male: formatNum(tm), female: formatNum(tf), total: formatNum(tm + tf) });
+    return {
+      columns: [
+        { key: "ageGroup", label: "Age Group", align: "left" },
+        { key: "male", label: "Male", align: "right" },
+        { key: "female", label: "Female", align: "right" },
+        { key: "total", label: "Total", align: "right" },
+      ], rows,
+    };
+  })();
+
+  // Location × Specialty: crosstab (+ per-row & grand totals).
+  const locationTable: CVTableData = (() => {
+    const specs = topBarSpecs;
+    const data = locationBySpecialtyData as any[];
+    const colTotals: Record<string, number> = {};
+    const rows: Record<string, React.ReactNode>[] = data.map((r) => {
+      const row: Record<string, React.ReactNode> = { location: r.location };
+      let rowTotal = 0;
+      for (const s of specs) { const v = Number(r[s]) || 0; row[s] = formatNum(v); colTotals[s] = (colTotals[s] || 0) + v; rowTotal += v; }
+      row.__rowtotal = formatNum(rowTotal);
+      return row;
+    });
+    const grand = Object.values(colTotals).reduce((a, b) => a + b, 0);
+    const totalRow: Record<string, React.ReactNode> = { __group: true, location: "Total" };
+    for (const s of specs) totalRow[s] = formatNum(colTotals[s] || 0);
+    totalRow.__rowtotal = formatNum(grand);
+    rows.push(totalRow);
+    return {
+      columns: [
+        { key: "location", label: "Location", align: "left" },
+        ...specs.map((s) => ({ key: s, label: s, align: "right" as const })),
+        { key: "__rowtotal", label: "Total", align: "right" },
+      ], rows,
+    };
+  })();
+
   return (
     <div className="animate-fade-in animate-stagger space-y-6" style={{ opacity: isValidating ? 0.6 : 1, transition: "opacity 0.2s ease" }}>
       {/* ── Page Filters ── */}
@@ -427,28 +718,108 @@ export default function ReferralAnalyticsPage() {
         className="flex items-center gap-2 flex-wrap px-5 py-3.5 rounded-2xl"
         style={{ backgroundColor: T.white, border: `1px solid ${T.border}`, boxShadow: T.cardShadow }}
       >
-          <Popover open={dateOpen} onOpenChange={setDateOpen}>
-            <PopoverTrigger asChild>
-              <button className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg text-[13px] font-medium border hover:border-gray-300 transition-colors"
-                style={{ borderColor: T.border, color: T.textPrimary, backgroundColor: T.white }}>
-                <CalendarDays size={14} style={{ color: T.textMuted }} />
-                {format(dateRange.from, "dd-MM-yyyy")} &mdash; {format(dateRange.to, "dd-MM-yyyy")}
-              </button>
-            </PopoverTrigger>
-            <PopoverContent className="w-auto p-3" align="start">
-              <Calendar mode="range" selected={{ from: dateRange.from, to: dateRange.to }}
-                onSelect={(range) => { if (range?.from && range?.to) setDateRange({ from: range.from, to: range.to }); }}
-                numberOfMonths={2} defaultMonth={dateRange.from} />
-            </PopoverContent>
-          </Popover>
+          <div className="inline-flex items-center gap-1">
+            <div className="inline-flex items-center gap-1 h-9 px-2 rounded-lg border bg-white" style={{ borderColor: T.border }}>
+              <CalendarDays size={13} style={{ color: T.textMuted }} />
+              <input
+                type="date"
+                value={format(dateRange.from, "yyyy-MM-dd")}
+                max={format(dateRange.to, "yyyy-MM-dd")}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  if (!v) return;
+                  const dt = new Date(v + "T00:00:00");
+                  if (isNaN(dt.getTime())) return;
+                  const to = dt > dateRange.to ? dt : dateRange.to;
+                  setDateRange({ from: dt, to });
+                }}
+                aria-label="Start date"
+                className="h-7 w-[112px] bg-transparent text-[12.5px] font-medium outline-none border-none p-0"
+                style={{ color: T.textPrimary }}
+              />
+            </div>
+            <span className="text-[12.5px]" style={{ color: T.textMuted }}>–</span>
+            <div className="inline-flex items-center h-9 px-2 rounded-lg border bg-white" style={{ borderColor: T.border }}>
+              <input
+                type="date"
+                value={format(dateRange.to, "yyyy-MM-dd")}
+                min={format(dateRange.from, "yyyy-MM-dd")}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  if (!v) return;
+                  const dt = new Date(v + "T00:00:00");
+                  if (isNaN(dt.getTime())) return;
+                  const from = dt < dateRange.from ? dt : dateRange.from;
+                  setDateRange({ from, to: dt });
+                }}
+                aria-label="End date"
+                className="h-7 w-[112px] bg-transparent text-[12.5px] font-medium outline-none border-none p-0"
+                style={{ color: T.textPrimary }}
+              />
+            </div>
+          </div>
           <FilterMultiSelect label="Location" options={filterOptions.locations} selected={pageFilters.locations} onChange={(v) => setPageFilters((p) => ({ ...p, locations: v }))} />
           <FilterMultiSelect label="Gender" options={filterOptions.genders} selected={pageFilters.genders} onChange={(v) => setPageFilters((p) => ({ ...p, genders: v }))} />
           <FilterMultiSelect label="Age Group" options={filterOptions.ageGroups} selected={pageFilters.ageGroups} onChange={(v) => setPageFilters((p) => ({ ...p, ageGroups: v }))} />
           <FilterMultiSelect label="Specialty" options={filterOptions.specialties} selected={pageFilters.specialties} onChange={(v) => setPageFilters((p) => ({ ...p, specialties: v }))} />
 
         <div className="flex-1" />
-        <PageDownload pageTitle="Referral Analytics" />
-        <NotificationsBell />
+        <Button
+          onClick={handleExcelExport}
+          disabled={isExporting || isLoading || !charts}
+          title="Export every table on this page to a styled Excel workbook (respects current filters)"
+          variant="outline"
+          className="h-9 px-3.5 rounded-lg text-[13px] font-semibold gap-1.5"
+          style={{ borderColor: "#c7d2fe", color: "#4338ca", backgroundColor: "#eef2ff" }}
+        >
+          <FileSpreadsheet size={15} />
+          {isExporting ? "Exporting…" : "Export to Excel"}
+        </Button>
+        <PageDownload pageTitle="OHC Referral Analytics" />
+        <div className="relative">
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                onClick={async () => {
+                  const ok = await refresh();
+                  if (ok) {
+                    setShowRefreshToast(true);
+                    setTimeout(() => setShowRefreshToast(false), 3000);
+                  }
+                }}
+                disabled={isRefreshing}
+                className="inline-flex items-center justify-center h-9 w-9 rounded-lg border border-gray-200 hover:bg-gray-50 disabled:opacity-60"
+              >
+                <RotateCcw className={`size-4 text-gray-600${isRefreshing || isValidating ? " animate-spin" : ""}`} />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent>Refresh data</TooltipContent>
+          </Tooltip>
+          {showRefreshToast && (
+            <div className="absolute top-full right-0 mt-2 z-50 animate-in slide-in-from-top-2 fade-in duration-200">
+              <div className="flex items-center gap-2 rounded-lg bg-[#111827] px-3 py-2 text-white shadow-lg whitespace-nowrap">
+                <svg className="h-3.5 w-3.5 text-emerald-400" fill="none" viewBox="0 0 24 24" strokeWidth={2.5} stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12.75l6 6 9-13.5" /></svg>
+                <span className="text-[12px] font-medium">Data refreshed</span>
+              </div>
+            </div>
+          )}
+        </div>
+        <ConfigurePanel
+          pageSlug="/portal/ohc/referral"
+          pageTitle="Referral Analytics"
+          charts={[
+            { id: "totalReferrals", label: "Total Referrals KPI" },
+            { id: "inClinicConversions", label: "Conversions KPI" },
+            { id: "referralTrends", label: "Referral Trends" },
+            { id: "specialtyConversion", label: "Referral Availability & Conversion by Specialty" },
+            { id: "referralMatrix", label: "Referral Matrix: Who Refers to Whom?" },
+            { id: "referralDemographics", label: "Referral Demographics" },
+            { id: "locationBySpecialty", label: "Referral Volume by Specialty & Clinic Availability" },
+          ]}
+          filters={["location", "gender", "ageGroup", "specialty"]}
+          onPreview={setPreviewConfig}
+          isPreview={isPreview}
+        />
         <Button
           onClick={handleApply}
           disabled={isLoading}
@@ -472,9 +843,10 @@ export default function ReferralAnalyticsPage() {
       {/* ── Page Header + AI Summary (Blue Box) ── */}
       <PageGlanceBox
         pageTitle="Referral Analytics"
-        pageSubtitle="Track every referral your clinic sends out — what was issued, who actually went to a specialist, and which patient groups are driving demand."
-        kpis={kpis || {}}
-        fallbackSummary={`The OHC referral system has processed ${formatNum(kpis?.totalReferrals || 0)} referrals with a ${kpis?.conversionPct || 0}% conversion rate. In-clinic availability stands at ${kpis?.availableInClinicPct || 0}% of referrals. ${formatNum(kpis?.convertedCount || 0)} referrals have been successfully converted to specialist consultations.`}
+        bullets
+        pageSubtitle="How specialist referrals flow through the OHC — issuance, conversion, and the cohorts driving demand"
+        kpis={{}}
+        fallbackSummary={`${formatNum(kpis?.totalReferrals || 0)} referrals went out, ${kpis?.conversionPct || 0}% of which converted to a specialist consultation. ${formatNum(kpis?.convertedCount || 0)} have completed so far. ${kpis?.availableInClinicPct || 0}% of referrals were available in-clinic.`}
         fallbackChips={[
           { label: "Total Referrals", value: formatNum(kpis?.totalReferrals || 0) },
           { label: "Conversion Rate", value: `${kpis?.conversionPct || 0}%` },
@@ -483,49 +855,45 @@ export default function ReferralAnalyticsPage() {
       />
 
       {/* ── KPIs: Referral v/s Consumption ── */}
-      {(isChartVisible("referralKpis") || isChartVisible("referralTrends")) && <WarmSection>
+      <WarmSection>
         <AccentBar color={"#4f46e5"} />
         <h2 className="text-[20px] font-extrabold tracking-[-0.01em] font-[var(--font-inter)] mb-1" style={{ color: T.textPrimary }}>Referral v/s Consumption</h2>
-        <p className="text-[13px] mb-5" style={{ color: T.textSecondary }}>Summary of referral volumes, in-clinic availability and conversion rates</p>
+        <p className="text-[13px] mb-5" style={{ color: T.textSecondary }}>How many referrals were issued and how many actually closed the loop with a consultation</p>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-5">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-5">
 
           {/* Card 1 — Total Referrals (baseline) */}
-          <div className="bg-white rounded-2xl px-5 py-4 flex flex-col gap-2" style={{ border: `1px solid ${T.border}`, boxShadow: T.cardShadow }}>
-            <p className="text-[11px] font-bold uppercase tracking-[0.08em]" style={{ color: T.textMuted }}>Total Referrals</p>
-            <p className="text-[36px] font-extrabold leading-none tracking-[-0.02em] font-[var(--font-inter)]" style={{ color: "#4f46e5" }}>{formatNum(kpis?.totalReferrals || 0)}</p>
-            <p className="text-[12px] leading-snug" style={{ color: T.textSecondary }}>
-              All specialist referrals issued — this is the <span className="font-semibold" style={{ color: T.textPrimary }}>baseline (100%)</span> from which the cards below are calculated.
-            </p>
-          </div>
-
-          {/* Card 2 — In-Clinic Available */}
-          <div className="bg-white rounded-2xl px-5 py-4 flex flex-col gap-2" style={{ border: `1px solid ${T.border}`, boxShadow: T.cardShadow }}>
-            <p className="text-[11px] font-bold uppercase tracking-[0.08em]" style={{ color: T.textMuted }}>Referred to an In-Clinic Specialty</p>
-            <div className="flex items-baseline gap-2">
-              <p className="text-[36px] font-extrabold leading-none tracking-[-0.02em] font-[var(--font-inter)]" style={{ color: "#4f46e5" }}>{formatNum(kpis?.availableInClinicCount || 0)}</p>
-              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[12px] font-bold" style={{ backgroundColor: "rgba(79,70,229,0.08)", color: "#4f46e5" }}>
-                {kpis?.availableInClinicPct || 0}% of total referrals
-              </span>
+          {isChartVisible("totalReferrals") && <div className="bg-white rounded-2xl overflow-hidden transition-all hover:-translate-y-px h-full flex flex-col" style={{ border: `1px solid ${T.border}`, boxShadow: T.cardShadow }}>
+            <div className="px-6 pt-6 pb-5 flex-1 flex flex-col">
+              <p className="text-[11px] font-bold uppercase tracking-[0.08em]" style={{ color: T.textMuted }}>Total Referrals</p>
+              <p className="text-[36px] font-extrabold mt-2.5 leading-none tracking-[-0.02em] font-[var(--font-inter)]" style={{ color: "#4f46e5" }}>{formatNum(kpis?.totalReferrals || 0)}</p>
+              <p className="text-xs mt-2" style={{ color: T.textSecondary }}>Times the OHC routed an employee on for specialist care</p>
+              <div className="mt-auto pt-4">
+                <p className="text-xs leading-relaxed rounded-xl px-3 py-2" style={{ backgroundColor: "#eef2ff", color: T.textSecondary, border: "1px solid #c7d2fe" }}>
+                  The total — every other number on this page is a share of this.
+                </p>
+              </div>
             </div>
-            <p className="text-[12px] leading-snug" style={{ color: T.textSecondary }}>
-              Out of {formatNum(kpis?.totalReferrals || 0)} referrals, <span className="font-semibold" style={{ color: T.textPrimary }}>{kpis?.availableInClinicPct || 0}%</span> were referred to a specialty that is available within the OHC facility.
-            </p>
-          </div>
+          </div>}
 
-          {/* Card 3 — In-Clinic Conversions */}
-          <div className="bg-white rounded-2xl px-5 py-4 flex flex-col gap-2" style={{ border: `1px solid ${T.border}`, boxShadow: T.cardShadow }}>
-            <p className="text-[11px] font-bold uppercase tracking-[0.08em]" style={{ color: T.textMuted }}>In-Clinic Conversions</p>
-            <div className="flex items-baseline gap-2">
-              <p className="text-[36px] font-extrabold leading-none tracking-[-0.02em] font-[var(--font-inter)]" style={{ color: T.teal }}>{formatNum(kpis?.convertedCount || 0)}</p>
-              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[12px] font-bold" style={{ backgroundColor: "rgba(13,148,136,0.08)", color: T.teal }}>
-                {kpis?.conversionPct || 0}% conversion rate
-              </span>
+          {/* Card 2 — Conversions */}
+          {isChartVisible("inClinicConversions") && <div className="bg-white rounded-2xl overflow-hidden transition-all hover:-translate-y-px h-full flex flex-col" style={{ border: `1px solid ${T.border}`, boxShadow: T.cardShadow }}>
+            <div className="px-6 pt-6 pb-5 flex-1 flex flex-col">
+              <p className="text-[11px] font-bold uppercase tracking-[0.08em]" style={{ color: T.textMuted }}>Conversions</p>
+              <div className="flex items-baseline gap-2 mt-2.5">
+                <p className="text-[36px] font-extrabold leading-none tracking-[-0.02em] font-[var(--font-inter)]" style={{ color: T.teal }}>{formatNum(kpis?.convertedCount || 0)}</p>
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[12px] font-bold" style={{ backgroundColor: "rgba(13,148,136,0.08)", color: T.teal }}>
+                  {kpis?.conversionPct || 0}% conversion rate
+                </span>
+              </div>
+              <p className="text-xs mt-2" style={{ color: T.textSecondary }}>Hand-offs that reached the specialist's chair</p>
+              <div className="mt-auto pt-4">
+                <p className="text-xs leading-relaxed rounded-xl px-3 py-2" style={{ backgroundColor: "#eef2ff", color: T.textSecondary, border: "1px solid #c7d2fe" }}>
+                  <span className="font-semibold" style={{ color: T.teal }}>{kpis?.conversionPct || 0}%</span> of <span className="font-semibold" style={{ color: T.textPrimary }}>{formatNum(kpis?.totalReferrals || 0)}</span> referrals acted on.
+                </p>
+              </div>
             </div>
-            <p className="text-[12px] leading-snug" style={{ color: T.textSecondary }}>
-              Of the <span className="font-semibold" style={{ color: T.textPrimary }}>{formatNum(kpis?.availableInClinicCount || 0)}</span> in-clinic-available referrals, <span className="font-semibold" style={{ color: T.teal }}>{kpis?.conversionPct || 0}%</span> were actually consulted in-clinic.
-            </p>
-          </div>
+          </div>}
 
         </div>
 
@@ -535,17 +903,21 @@ export default function ReferralAnalyticsPage() {
           title="Referral Trends"
           subtitle={trendView === "monthly"
             ? (isDailyView
-                ? "Day-by-day view of how many referrals were issued and how many patients actually saw a specialist."
-                : "How referral volumes change month by month, and whether patients are actually going to the specialist after being referred.")
-            : "Year-by-year totals for referrals issued and consults completed, with the follow-through rate shown as a line."}
+                ? "Day-by-day referral demand and follow-through across the selected window"
+                : "Whether referral demand is rising — and whether follow-through is keeping pace, month over month")
+            : "Year-over-year referral volume + conversions, with the conversion rate trend overlaid"}
           expandable={false}
           tooltipText={trendView === "monthly"
-            ? "Each point shows referrals issued in that period, with the number of patients who actually went to the specialist layered on top."
-            : "Bars show total referrals and how many led to a consult each year. The line is the follow-through rate. The number above each bar shows how the year compares to the one before."}
+            ? (isDailyView
+                ? "Two stacked area lines per day: referrals issued and conversions. Spot which day in the window saw the most demand or biggest follow-through gap."
+                : "Two stacked area lines per month: referrals issued and conversions. Spot demand spikes and any month where follow-through dipped.")
+            : "Bars show total referrals + actual conversions for each year; the line traces the conversion rate (%). YoY change in referrals appears above each bar."}
+          chartId="referralTrends"
           chartData={trendView === "yearly" ? referralYearlyTrends : charts?.referralTrends}
           chartTitle="Referral Trends"
-          chartDescription={`${trendView === "monthly" ? "Month-by-month" : "Year-by-year"} view of how many referrals were issued and how many patients actually saw a specialist.`}>
-          <div className="flex justify-end items-center gap-2 mb-2">
+          chartDescription={`${trendView} view of referral volume vs. conversion`}
+          tableData={referralTrendsTable}>
+          <div className="flex justify-end mb-2">
             <div className="inline-flex rounded-lg p-0.5" style={{ backgroundColor: T.borderLight }}>
               {(["monthly", "yearly"] as const).map((v) => (
                 <button key={v} onClick={() => setTrendView(v)} className={`px-3 py-1 text-[11px] font-medium rounded-md transition-all ${trendView === v ? "bg-white shadow-sm" : ""}`} style={{ color: trendView === v ? T.textPrimary : T.textMuted }}>
@@ -564,8 +936,8 @@ export default function ReferralAnalyticsPage() {
                     dataKey="period"
                     tick={{ fontSize: 11, fill: T.textMuted }}
                     tickFormatter={(v: string) => {
-                      const yr = referralYearlyTrends.find((y) => y.period === v);
-                      return yr?.isYtd ? `${v} (YTD)` : v;
+                      const d = referralYearlyTrends.find((y) => y.period === v);
+                      return d?.isYtd ? `${v} (YTD)` : v;
                     }}
                   />
                   <YAxis yAxisId="left" tick={{ fontSize: 10, fill: T.textMuted }} />
@@ -588,13 +960,13 @@ export default function ReferralAnalyticsPage() {
                   <Bar yAxisId="left" dataKey="totalReferrals" name="Total Referrals" fill="#4f46e5" radius={[4, 4, 0, 0]} minPointSize={4}>
                     <LabelList content={(props: any) => {
                       const { x, y, width, index } = props;
-                      const yr = referralYearlyTrends[index];
-                      if (!yr) return null;
-                      const yoyPart = yr.yoy != null ? ` ${yr.yoy >= 0 ? "+" : ""}${yr.yoy}%` : "";
-                      const yoyColor = yr.yoy != null && yr.yoy >= 0 ? "#16a34a" : "#dc2626";
+                      const d = referralYearlyTrends[index];
+                      if (!d) return null;
+                      const yoyPart = d.yoy != null ? ` ${d.yoy >= 0 ? "+" : ""}${d.yoy}%` : "";
+                      const yoyColor = d.yoy != null && d.yoy >= 0 ? "#16a34a" : "#dc2626";
                       return (
                         <text x={Number(x) + Number(width) / 2} y={Number(y) - 6} textAnchor="middle" fontSize={11} fontWeight={600}>
-                          <tspan fill={T.textPrimary}>{formatNum(yr.totalReferrals)}</tspan>
+                          <tspan fill={T.textPrimary}>{formatNum(d.totalReferrals)}</tspan>
                           {yoyPart && <tspan fill={yoyColor} dx={4}>{yoyPart.trim()}</tspan>}
                         </text>
                       );
@@ -662,20 +1034,24 @@ export default function ReferralAnalyticsPage() {
           )}
           <InsightBox text={trendView === "yearly"
             ? (() => {
-                if (referralYearlyTrends.length === 0) return "No yearly referral numbers yet for this date range.";
+                if (referralYearlyTrends.length === 0) return "No referral data yet for this date range.";
                 if (referralYearlyTrends.length === 1) {
                   const y = referralYearlyTrends[0];
-                  return `In ${y.period}${y.isYtd ? " (so far this year)" : ""}, your clinic issued ${formatNum(y.totalReferrals)} referrals and ${y.conversionRate}% of patients actually went to the specialist. Pick a wider date range to compare against earlier years.`;
+                  return `In ${y.period}${y.isYtd ? " (so far)" : ""}: ${formatNum(y.totalReferrals)} referrals were made, and ${y.conversionRate}% led to a real visit. Pick a wider date range to compare years.`;
                 }
                 const lastFull = [...referralYearlyTrends].reverse().find((y) => !y.isYtd && y.yoy != null);
                 const ytd = referralYearlyTrends.find((y) => y.isYtd);
-                const base = lastFull ? `Referrals ${lastFull.yoy! >= 0 ? "went up" : "went down"} ${Math.abs(lastFull.yoy!)}% in ${lastFull.period} compared to the year before, with ${lastFull.conversionRate}% of patients seeing a specialist.` : "";
-                const ytdPart = ytd ? ` So far in ${ytd.period}, you've issued ${formatNum(ytd.totalReferrals)} referrals and ${ytd.conversionRate}% have led to a consult.` : "";
+                const base = lastFull
+                  ? `Referrals were ${Math.abs(lastFull.yoy!)}% ${lastFull.yoy! >= 0 ? "higher" : "lower"} in ${lastFull.period} than the year before, and ${lastFull.conversionRate}% led to a real visit.`
+                  : "";
+                const ytdPart = ytd
+                  ? ` So far in ${ytd.period}: ${formatNum(ytd.totalReferrals)} referrals, ${ytd.conversionRate}% led to a visit.`
+                  : "";
                 return (base + ytdPart).trim() || "Not enough history yet to compare years.";
               })()
             : (() => {
                 const trends: any[] = charts?.referralTrends || [];
-                if (trends.length === 0) return "Referral numbers will show up here once the data loads.";
+                if (trends.length === 0) return "Referral trend data will appear once loaded.";
                 const peak = trends.reduce((a: any, b: any) => ((b.totalReferrals || 0) > (a.totalReferrals || 0) ? b : a));
                 const totalRefs = trends.reduce((s: number, t: any) => s + (t.totalReferrals || 0), 0);
                 const totalConv = trends.reduce((s: number, t: any) => s + (t.inClinicConversions || 0), 0);
@@ -687,127 +1063,181 @@ export default function ReferralAnalyticsPage() {
                   : /^\d{4}-\d{2}$/.test(v)
                     ? (() => { const [y, m] = v.split("-"); return `${MONTHS[Number(m) - 1]} ${y}`; })()
                     : v;
-                const peakWord = isDailyView ? "Busiest day" : "Busiest month";
-                return `${peakWord}: ${peakLabel} with ${formatNum(peak.totalReferrals || 0)} referrals. In total, ${formatNum(totalRefs)} referrals were issued and ${avgRate}% of those patients actually saw a specialist.`;
+                const peakWord = isDailyView ? "The busiest day" : "The busiest month";
+                return `${peakWord} was ${peakLabel} with ${formatNum(peak.totalReferrals || 0)} referrals. In total, ${formatNum(totalRefs)} referrals were made and ${avgRate}% of them led to a real visit.`;
               })()} />
         </CVCard>}
-      </WarmSection>}
+      </WarmSection>
 
       {/* ── Referral Availability & Conversion by Specialty ── */}
-      {isChartVisible("specialtyConversion") && <CVCard accentColor={"#4f46e5"} title="In-Clinic Specialty Conversion" subtitle="Which specialties get the most referrals — and how many of those patients actually came in for a consult at your clinic." tooltipText="A list of every specialty patients are referred to, showing whether it's offered in your clinic, the total referrals, how many turned into in-clinic consults, and the follow-through rate."
-        comments={[{ id: "kam-ref-1", author: "HCL KAM", text: "Dermatology and Ophthalmology referrals show 0% in-clinic conversion since these specialties are entirely external. Cost analysis shows that bringing a visiting Dermatologist twice a week would serve 78% of referral demand and save ~18% on external referral costs. A pilot visiting specialist program is planned for Bangalore and Chennai from Q2 2025.", date: "Jan 2025", isKAM: true }]}
-        chartData={filteredSpecDetails} chartTitle="In-Clinic Specialty Conversion" chartDescription="Which specialties get the most referrals — and how many of those patients actually came in for a consult at your clinic.">
-        <div className="flex items-center justify-end gap-2 mb-3">
-          <div className="inline-flex items-center gap-1 rounded-lg px-1 py-0.5" style={{ backgroundColor: T.borderLight }}>
-            {([["current", "Current State"], ["future", "Future View"]] as const).map(([key, label]) => {
-              const isActive = viewMode === key;
-              const isFuture = key === "future";
-              const activeBg = isFuture ? "linear-gradient(135deg, #4f46e5 0%, #6d28d9 100%)" : "#fff";
-              const activeColor = isFuture ? "#fff" : T.textPrimary;
-              const activeShadow = isFuture
-                ? "0 6px 14px -4px rgba(79,70,229,0.45), inset 0 1px 0 rgba(255,255,255,0.25)"
-                : "0 1px 2px rgba(0,0,0,0.06)";
-              return (
-                <button key={key} onClick={() => setViewMode(key)}
-                  className="px-3 py-1.5 text-[11px] font-semibold rounded-md transition-all"
-                  style={{
-                    background: isActive ? activeBg : "transparent",
-                    color: isActive ? activeColor : (isFuture ? "#4f46e5" : T.textMuted),
-                    boxShadow: isActive ? activeShadow : undefined,
-                    letterSpacing: isFuture && isActive ? "0.04em" : undefined,
-                  }}>
-                  {label}
-                </button>
-              );
-            })}
-          </div>
-          <ResetFilter visible={viewMode !== "current"} onClick={() => setViewMode("current")} />
-        </div>
-        <div className="rounded-xl overflow-hidden" style={{ border: `1px solid ${T.border}`, backgroundColor: T.white }}>
+      {isChartVisible("specialtyConversion") && <CVCard accentColor={"#4f46e5"} title="In-Clinic Specialty Conversion" subtitle="Which specialties draw the most referrals — and which actually convert them into a consult"
+        tooltipText="Each row is a specialty patients were referred to. Volume bar shows relative referral demand; the colored conversion bar shows the share that became a real consult. Green ≥ 70%, amber 1-69%, red 0%."
+        chartId="specialtyConversion"
+        chartData={filteredSpecDetails} chartTitle="In-Clinic Specialty Conversion" chartDescription="Specialty referral volume vs. real conversion rate" tableData={specialtyConversionTable}>
+        {/* Summary strip */}
+        {filteredSpecDetails.length > 0 && (() => {
+          const totalRefs = filteredSpecDetails.reduce((s: number, r: any) => s + (r.referrals || 0), 0);
+          const avgConv = Math.round(filteredSpecDetails.reduce((s: number, r: any) => s + (r.conversionRate || 0), 0) / filteredSpecDetails.length);
+          const stats = [
+            { label: "Specialties", value: formatNum(filteredSpecDetails.length) },
+            { label: "Total Referrals", value: formatNum(totalRefs) },
+            { label: "Avg Conversion", value: `${avgConv}%`, accent: avgConv >= 70 ? T.teal : avgConv > 0 ? T.amber : T.coral },
+          ];
+          return (
+            <div className="flex flex-wrap gap-2 mb-3">
+              {stats.map((st) => (
+                <div key={st.label} className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full" style={{ backgroundColor: "#F5F6FB", border: `1px solid ${T.borderLight}` }}>
+                  <span className="text-[10.5px] font-semibold uppercase tracking-[0.06em]" style={{ color: T.textMuted }}>{st.label}</span>
+                  <span className="text-[12.5px] font-bold tabular-nums" style={{ color: st.accent || T.textPrimary }}>{st.value}</span>
+                </div>
+              ))}
+            </div>
+          );
+        })()}
+
+        <div className="rounded-xl overflow-hidden" style={{ border: `1px solid ${T.border}`, backgroundColor: T.white, boxShadow: "0 1px 2px rgba(15,23,42,0.04)" }}>
           <div className="overflow-x-auto">
-          {/* Table Header */}
-          <div className="grid items-center py-3 px-5" style={{ gridTemplateColumns: "1.8fr 1.2fr 1fr 1.4fr 1fr 0.9fr", borderBottom: `2px solid ${T.border}`, backgroundColor: "#FAFBFC", minWidth: 700 }}>
-            <span className="text-[11px] font-bold uppercase tracking-[0.06em]" style={{ color: T.textSecondary }}>Referred Specialty</span>
-            <span className="text-[11px] font-bold uppercase tracking-[0.06em]" style={{ color: T.textSecondary }}>Availability</span>
-            <span className="text-[11px] font-bold uppercase tracking-[0.06em] text-center" style={{ color: T.textSecondary }}>Referrals</span>
-            <span className="text-[11px] font-bold uppercase tracking-[0.06em] text-center" style={{ color: T.textSecondary }}>Conversion</span>
-            <span className="text-[11px] font-bold uppercase tracking-[0.06em] text-center" style={{ color: T.textSecondary }}>In-clinic Consults</span>
-            <span className="text-[11px] font-bold uppercase tracking-[0.06em] text-center" style={{ color: T.textSecondary }}>Rate</span>
+          {/* Table Header — sticky within the scroll container */}
+          <div className="grid items-center py-3 px-5 sticky top-0 z-10" style={{ gridTemplateColumns: "0.5fr 1.7fr 1.3fr 1.6fr", borderBottom: `1px solid ${T.border}`, background: "linear-gradient(180deg, #FAFBFC 0%, #F3F4F8 100%)", minWidth: 520 }}>
+            <span className="text-[10.5px] font-bold uppercase tracking-[0.08em]" style={{ color: T.textMuted }}>#</span>
+            <span className="text-[10.5px] font-bold uppercase tracking-[0.08em]" style={{ color: T.textMuted }}>Referred Specialty</span>
+            <span className="text-[10.5px] font-bold uppercase tracking-[0.08em]" style={{ color: T.textMuted }}>Referral Volume</span>
+            <span className="text-[10.5px] font-bold uppercase tracking-[0.08em]" style={{ color: T.textMuted }}>Conversion</span>
           </div>
           {/* Rows */}
-          <div className="overflow-y-auto max-h-[400px]">
+          <div className="overflow-y-auto max-h-[440px]">
           {filteredSpecDetails.map((s: any, idx: number) => {
             const barColor = s.conversionRate >= 70 ? T.teal : s.conversionRate > 0 ? T.amber : T.coral;
             const barBg = s.conversionRate >= 70 ? "#E6F9F5" : s.conversionRate > 0 ? "#FFF6E6" : "#FDE8E8";
+            const barColorEnd = s.conversionRate >= 70 ? "#0D9488" : s.conversionRate > 0 ? "#D97706" : "#DC2626";
+            const volumePct = Math.max(2, Math.round(((s.referrals || 0) / maxSpecRefs) * 100));
+            const isMedal = idx < 3;
+            const medalBg = idx === 0 ? "#FEF3C7" : idx === 1 ? "#E5E7EB" : idx === 2 ? "#FED7AA" : "transparent";
+            const medalRing = idx === 0 ? "#F59E0B" : idx === 1 ? "#9CA3AF" : idx === 2 ? "#F97316" : "transparent";
+            const medalText = idx === 0 ? "#92400E" : idx === 1 ? "#374151" : idx === 2 ? "#9A3412" : T.textMuted;
+            const zebra = idx % 2 === 1 ? "#FBFCFD" : T.white;
+            const hasBreakdown = (s.byReferrer?.length ?? 0) > 0;
+            const isOpen = !!openSpecs[s.specialty];
             return (
-              <div key={`${s.specialty}-${idx}`} className="grid items-center py-4 px-5" style={{ gridTemplateColumns: "1.8fr 1.2fr 1fr 1.4fr 1fr 0.9fr", borderBottom: `1px solid ${T.borderLight}`, minWidth: 700 }}>
+              <div key={s.specialty}>
+              <div
+                onClick={() => hasBreakdown && setOpenSpecs((o) => ({ ...o, [s.specialty]: !o[s.specialty] }))}
+                className={`group grid items-center py-3.5 px-5 transition-all duration-150 hover:bg-[#F4F6FB] relative ${hasBreakdown ? "cursor-pointer" : ""}`}
+                style={{ gridTemplateColumns: "0.5fr 1.7fr 1.3fr 1.6fr", minWidth: 520, backgroundColor: zebra }}
+              >
+                {/* Hover left-edge accent */}
+                <span className="absolute left-0 top-0 bottom-0 w-[3px] opacity-0 group-hover:opacity-100 transition-opacity" style={{ backgroundColor: "#4f46e5" }} />
+                {/* Rank */}
                 <div>
-                  <p className="text-[14px] font-semibold" style={{ color: T.textPrimary }}>{s.specialty}</p>
-                </div>
-                <div>
-                  <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-[10.5px] font-semibold ${
-                    s.isAvailableInClinic
-                      ? "bg-blue-50 text-blue-700 border border-blue-200"
-                      : "bg-orange-50 text-orange-600 border border-orange-200"
-                  }`}>
-                    {s.isAvailableInClinic ? "Available in Clinic" : "External Only"}
+                  <span
+                    className="inline-flex items-center justify-center w-7 h-7 rounded-full text-[11.5px] font-bold tabular-nums"
+                    style={{
+                      backgroundColor: isMedal ? medalBg : "#F5F6FB",
+                      color: isMedal ? medalText : T.textMuted,
+                      boxShadow: isMedal ? `inset 0 0 0 1.5px ${medalRing}` : "none",
+                    }}
+                  >
+                    {idx + 1}
                   </span>
                 </div>
-                <div className="text-center">
-                  <span className="text-[16px] font-bold" style={{ color: T.textPrimary }}>{formatNum(s.referrals)}</span>
+                {/* Specialty name */}
+                <div className="pr-3 flex items-center gap-1.5">
+                  {hasBreakdown && (
+                    <ChevronDown size={13} className="shrink-0" style={{ color: T.textMuted, transform: isOpen ? "none" : "rotate(-90deg)", transition: "transform .15s" }} />
+                  )}
+                  <p className="text-[13.5px] font-semibold leading-tight" style={{ color: T.textPrimary }}>{s.specialty}</p>
                 </div>
-                <div className="flex items-center gap-2.5 px-1">
-                  <div className="flex-1 h-[7px] rounded-full overflow-hidden" style={{ backgroundColor: barBg }}>
-                    <div className="h-full rounded-full transition-all" style={{ width: `${Math.min(s.conversionRate, 100)}%`, backgroundColor: barColor }} />
+                {/* Referral volume — number + gradient bar */}
+                <div className="flex items-center gap-3 pr-4">
+                  <span className="text-[15px] font-bold tabular-nums w-14 text-right" style={{ color: T.textPrimary }}>{formatNum(s.referrals)}</span>
+                  <div className="flex-1 h-[6px] rounded-full overflow-hidden" style={{ backgroundColor: "#EEF1F8" }}>
+                    <div
+                      className="h-full rounded-full transition-all duration-300"
+                      style={{ width: `${volumePct}%`, background: "linear-gradient(90deg, #6366f1 0%, #4f46e5 100%)" }}
+                    />
                   </div>
-                  <span className="text-[12px] font-bold w-10 text-right" style={{ color: barColor }}>{s.conversionRate}%</span>
                 </div>
-                <div className="text-center">
-                  <span className="inline-flex items-center justify-center min-w-[36px] h-[26px] px-2 rounded-full text-[13px] font-bold" style={{
-                    backgroundColor: s.inClinicConsults > 0 ? "#E6F9F5" : "#FDE8E8",
-                    color: s.inClinicConsults > 0 ? T.teal : T.coral,
-                  }}>
-                    {formatNum(s.inClinicConsults)}
+                {/* Conversion — gradient bar + colored pill */}
+                <div className="flex items-center gap-3 pr-1">
+                  <div className="flex-1 h-[8px] rounded-full overflow-hidden" style={{ backgroundColor: barBg }}>
+                    <div
+                      className="h-full rounded-full transition-all duration-300"
+                      style={{ width: `${Math.min(s.conversionRate, 100)}%`, background: `linear-gradient(90deg, ${barColor} 0%, ${barColorEnd} 100%)` }}
+                    />
+                  </div>
+                  <span
+                    className="inline-flex items-center justify-center min-w-[46px] h-[24px] px-2.5 rounded-full text-[11.5px] font-bold tabular-nums"
+                    style={{ backgroundColor: barBg, color: barColor, boxShadow: `inset 0 0 0 1px ${barColor}22` }}
+                  >
+                    {s.conversionRate}%
                   </span>
                 </div>
-                <div className="text-center">
-                  <span className="inline-flex items-center justify-center min-w-[36px] h-[26px] px-2 rounded-full text-[13px] font-bold" style={{
-                    backgroundColor: s.conversionRate >= 70 ? "#E6F9F5" : s.conversionRate > 0 ? "#FFF6E6" : "#FDE8E8",
-                    color: s.conversionRate >= 70 ? T.teal : s.conversionRate > 0 ? T.amber : T.coral,
-                  }}>
-                    {s.conversionRate > 0 ? `${s.conversionRate}%` : "0%"}
-                  </span>
+              </div>
+
+              {/* Per-referrer breakdown — referrals + conversion rate by who referred */}
+              {hasBreakdown && isOpen && (
+                <div className="px-5 pb-3 pt-1 overflow-x-auto" style={{ backgroundColor: zebra, minWidth: 520 }}>
+                  <div className="ml-9 rounded-lg overflow-hidden" style={{ border: `1px solid ${T.borderLight}`, backgroundColor: "#FAFBFD", minWidth: 640 }}>
+                    <div className="grid items-center px-3 py-1.5 gap-2" style={{ gridTemplateColumns: "1.6fr 0.8fr 1fr 0.9fr 0.9fr 0.9fr", borderBottom: `1px solid ${T.borderLight}` }}>
+                      <span className="text-[9.5px] font-bold uppercase tracking-[0.06em]" style={{ color: T.textMuted }}>Referred by</span>
+                      <span className="text-[9.5px] font-bold uppercase tracking-[0.06em] text-right" style={{ color: T.textMuted }}>Referrals</span>
+                      <span className="text-[9.5px] font-bold uppercase tracking-[0.06em] text-right" style={{ color: T.textMuted }}>Conversion</span>
+                      <span className="text-[9.5px] font-bold uppercase tracking-[0.06em] text-right" style={{ color: T.textMuted }}>≤90d</span>
+                      <span className="text-[9.5px] font-bold uppercase tracking-[0.06em] text-right" style={{ color: T.textMuted }}>91–180d</span>
+                      <span className="text-[9.5px] font-bold uppercase tracking-[0.06em] text-right" style={{ color: T.textMuted }}>180+d</span>
+                    </div>
+                    {s.byReferrer.map((b: any) => {
+                      const rc = b.rate >= 70 ? T.teal : b.rate > 0 ? T.amber : T.coral;
+                      const rbg = b.rate >= 70 ? "#E6F9F5" : b.rate > 0 ? "#FFF6E6" : "#FDE8E8";
+                      const conv = Number(b.conversions) || 0;
+                      const pctOfConv = (n: number) => (conv > 0 ? Math.round((n / conv) * 100) : 0);
+                      const bucket = (n: number) => (
+                        <span className="text-[11px] tabular-nums text-right" style={{ color: T.textPrimary }}>
+                          {formatNum(n)} <span style={{ color: T.textMuted }}>({pctOfConv(n)}%)</span>
+                        </span>
+                      );
+                      return (
+                        <div key={b.from} className="grid items-center px-3 py-1.5 gap-2" style={{ gridTemplateColumns: "1.6fr 0.8fr 1fr 0.9fr 0.9fr 0.9fr", borderTop: `1px solid ${T.borderLight}` }}>
+                          <span className="text-[12px] truncate pr-1" style={{ color: T.textSecondary }} title={b.from}>{b.from}</span>
+                          <span className="text-[12px] font-semibold tabular-nums text-right" style={{ color: T.textPrimary }}>{formatNum(b.referrals)}</span>
+                          <span className="justify-self-end inline-flex items-center gap-1 text-[11px] font-bold tabular-nums">
+                            <span style={{ color: T.textPrimary }}>{formatNum(conv)}</span>
+                            <span className="inline-flex items-center justify-center min-w-[40px] h-[20px] px-1.5 rounded-full" style={{ backgroundColor: rbg, color: rc }}>{b.rate}%</span>
+                          </span>
+                          {bucket(Number(b.within90) || 0)}
+                          {bucket(Number(b.mid) || 0)}
+                          {bucket(Number(b.late) || 0)}
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
+              )}
               </div>
             );
           })}
           {filteredSpecDetails.length === 0 && (
-            <div className="py-10 text-center text-[13px]" style={{ color: T.textMuted }}>No specialties found</div>
+            <div className="py-12 flex flex-col items-center justify-center gap-2">
+              <div className="w-10 h-10 rounded-full flex items-center justify-center" style={{ backgroundColor: "#F5F6FB" }}>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke={T.textMuted} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="8" /><path d="m21 21-4.35-4.35" /></svg>
+              </div>
+              <p className="text-[13px] font-medium" style={{ color: T.textMuted }}>No specialties match the current filters</p>
+            </div>
           )}
           </div>
           </div>
         </div>
         {filteredSpecDetails.length > 0 && (
-          <InsightBox text={`${filteredSpecDetails.filter((s: any) => s.isAvailableInClinic).length} specialties are offered right at your clinic. ${(() => {
-            const top = filteredSpecDetails.find((s: any) => s.isAvailableInClinic && s.conversionRate > 0);
-            return top ? `${top.specialty} brings in the most in-clinic consults — ${formatNum(top.inClinicConsults)} so far.` : "";
-          })()}${(() => {
-            const extCount = filteredSpecDetails.filter((s: any) => !s.isAvailableInClinic).length;
-            return extCount > 0 ? ` ${extCount} specialties aren't offered on-site, so none of those referrals turn into in-clinic consults — patients have to go elsewhere.` : "";
+          <InsightBox text={`${filteredSpecDetails.length} specialties received referrals. ${(() => {
+            const top = filteredSpecDetails.find((s: any) => s.conversionRate > 0);
+            return top ? `${top.specialty} got the most patients showing up — ${formatNum(top.inClinicConsults)} of those referred actually visited.` : "";
           })()}`} />
         )}
       </CVCard>}
 
       {/* ── Who Refers to Whom (Heatmap Matrix) ── */}
-      {isChartVisible("referralMatrix") && <CVCard accentColor={T.amber} title="Referral Matrix: Who Refers to Whom?" subtitle="Which specialty referred a patient (rows) and which specialty they were sent to (columns). Darker cells mean more referrals between those two." tooltipText="A grid showing how patients move between specialties. Rows are the specialty that issued the referral; columns are where the patient was sent. The darker the cell, the more referrals went that way." chartData={matrixData} chartTitle="Referral Matrix: Who Refers to Whom?" chartDescription="Which specialty referred a patient (rows) and which specialty they were sent to (columns). Darker cells mean more referrals between those two.">
+      {isChartVisible("referralMatrix") && <CVCard accentColor={T.amber} title="Referral Matrix: Who Refers to Whom?" subtitle="The hand-off paths between specialties — columns make the referral (from), rows receive it (to)" tooltipText="Heatmap of cross-specialty referral flow over the selected date range. Columns are the referring specialty (from), rows are the receiving specialty (to) — darker cells signal stronger pathways." chartId="referralMatrix" chartData={matrixData} chartTitle="Referral Matrix: Who Refers to Whom?" chartDescription="Cross-specialty referral pathways heatmap" tableData={matrixTable}>
         <div className="flex items-center gap-4 mb-4">
-          <div className="flex items-center gap-2">
-            <span className="text-[12px] font-medium" style={{ color: T.textSecondary }}>Year:</span>
-            <select value={activeYear} onChange={(e) => setMatrixYear(e.target.value)}
-              className="h-8 px-2 rounded-lg border text-[12px]" style={{ borderColor: T.border, color: T.textPrimary }}>
-              {years.map((y) => <option key={y} value={y}>{y}</option>)}
-            </select>
-          </div>
           <div className="flex items-center gap-2">
             <span className="text-[12px] font-medium" style={{ color: T.textSecondary }}>View:</span>
             <select value={matrixView} onChange={(e) => setMatrixView(e.target.value as any)}
@@ -816,12 +1246,12 @@ export default function ReferralAnalyticsPage() {
               <option value="percent">Percentage</option>
             </select>
           </div>
-          <ResetFilter visible={matrixYear !== "" || matrixView !== "absolute"} onClick={() => { setMatrixYear(""); setMatrixView("absolute"); }} />
+          <ResetFilter visible={matrixView !== "absolute"} onClick={() => { setMatrixView("absolute"); }} />
         </div>
         {matrixView === "percent" && (
           <div className="flex items-start gap-2 mb-3 px-3.5 py-2.5 rounded-lg text-[11.5px]" style={{ backgroundColor: "rgba(245,158,11,0.07)", border: "1px solid rgba(245,158,11,0.18)", color: T.textSecondary }}>
             <span style={{ color: "#d97706", fontWeight: 700, flexShrink: 0 }}>%</span>
-            <span>Each percentage shows <strong style={{ color: T.textPrimary }}>how much of that column specialty&apos;s outgoing referrals</strong> went to the row specialty. Read each column top to bottom — they add up to about 100%.</span>
+            <span>Each % shows <strong style={{ color: T.textPrimary }}>what share of that column specialty&apos;s total outgoing referrals</strong> went to the row specialty. Read column-by-column — each column sums to ~100%.</span>
           </div>
         )}
         <div className="overflow-x-auto overflow-y-auto max-h-[400px]">
@@ -829,7 +1259,7 @@ export default function ReferralAnalyticsPage() {
             <thead>
               <tr>
                 <th className="py-2.5 px-3 text-left font-semibold text-[11px]" style={{ color: T.textSecondary, minWidth: 140 }}>
-                  Referring &rarr;<br/>Referred &darr;
+                  From (refers) &rarr;<br/>To (receives) &darr;
                 </th>
                 {referringSpecs.map((from) => (
                   <th key={from} className="py-2.5 px-3 text-center font-bold text-[11px]" style={{ color: T.textPrimary, minWidth: 100 }}>
@@ -875,15 +1305,19 @@ export default function ReferralAnalyticsPage() {
             <div className="w-5 h-3 rounded-sm" style={{ backgroundColor: MATRIX_COLORS[7] }} /> <span>High</span>
           </div>
         </div>
-        <InsightBox text="Spot the busiest hand-off routes between specialties at a glance. Switch the year or view to see how these patterns change over time — useful for staffing and planning which specialties to add." />
+        <InsightBox text="Each row is the specialty the patient came from; each column is where they were sent. Darker cells mean that hand-off happens more often. Switch the year to see how it changes." />
       </CVCard>}
 
       {/* ── Demographics + Location Bar ── */}
       {(isChartVisible("referralDemographics") || isChartVisible("locationBySpecialty")) && <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* Referral Demographics (Sunburst) */}
-        {isChartVisible("referralDemographics") && <CVCard accentColor={T.amber} title="Referral Demographics" subtitle="Which age groups and genders are getting referred to specialists the most. Useful for spotting which employee groups need extra support." tooltipText="The inner ring splits referrals by gender. The outer ring breaks each gender down by age group. Bigger slices mean more referrals from that group." chartData={demoData} chartTitle="Referral Demographics" chartDescription="Which age groups and genders are getting referred to specialists the most. Useful for spotting which employee groups need extra support.">
-          <div style={{ height: 340 }}>
-            <ReactECharts style={{ height: "100%", width: "100%" }} option={{
+        {isChartVisible("referralDemographics") && <CVCard accentColor={T.amber} title="Referral Demographics" subtitle="Which age and gender cohorts are drawing the most specialist care" tooltipText="Sunburst showing the referred population. Inner ring is gender, outer ring is the age-group split within each gender. Surfaces which segments of the workforce drive the most onward referrals." chartId="referralDemographics" chartData={demoData} chartTitle="Referral Demographics" chartDescription="Age and gender split of the referred population" tableData={demoTable}>
+          <div style={{ height: 340, position: "relative" }}>
+            <ReactECharts
+              ref={referralSunburstRef}
+              onEvents={{ click: () => setReferralSunburstDrilled(true) }}
+              style={{ height: "100%", width: "100%" }}
+              option={{
               tooltip: {
                 trigger: "item",
                 backgroundColor: "#fff",
@@ -929,7 +1363,29 @@ export default function ReferralAnalyticsPage() {
                   minAngle: 15,
                 },
                 levels: [
-                  {},
+                  // Drill-up "back" node (ECharts synthetic root shown after a click).
+                  // Soft indigo wash + "← Back" label matches the OHC Utilization
+                  // Demographic Consult Breakdown chart.
+                  {
+                    itemStyle: {
+                      color: "#eef2ff",
+                      borderColor: "#c7d2fe",
+                      borderWidth: 2,
+                    },
+                    label: {
+                      show: true,
+                      rotate: 0,
+                      color: "#4f46e5",
+                      fontSize: 12,
+                      fontWeight: 700,
+                      formatter: "← Back",
+                    },
+                    emphasis: {
+                      itemStyle: {
+                        color: "#e0e7ff",
+                      },
+                    },
+                  },
                   {
                     r0: "18%", r: "48%",
                     label: { fontSize: 13, fontWeight: 700, rotate: 0 },
@@ -943,9 +1399,38 @@ export default function ReferralAnalyticsPage() {
                 ],
               }],
               graphic: [
-                { type: "text", left: "center", top: "44%", style: { text: "Referrals", fontSize: 11, fontWeight: 500, fill: T.textMuted, textAlign: "center" } },
+                // "Referrals" caption in the inner hole — only when not drilled.
+                // When drilled, ECharts' level-0 takes over the center with
+                // the "← Back" affordance.
+                ...(referralSunburstDrilled ? [] : [{
+                  type: "text",
+                  left: "center",
+                  top: "center",
+                  style: {
+                    text: "Referrals",
+                    fontSize: 11,
+                    fontWeight: 500,
+                    fill: T.textMuted,
+                    textAlign: "center",
+                    textVerticalAlign: "middle",
+                  },
+                }]),
               ],
             }} />
+            {referralSunburstDrilled && (
+              <button
+                onClick={handleReferralSunburstReset}
+                className="absolute top-2 right-2 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold transition-all hover:shadow-md"
+                style={{
+                  background: "linear-gradient(135deg, #4f46e5, #6366f1)",
+                  color: "#fff",
+                  boxShadow: "0 2px 8px rgba(79,70,229,0.25)",
+                }}
+              >
+                <RotateCcw size={12} />
+                Reset
+              </button>
+            )}
           </div>
           {demoStats && (
             <div className="grid grid-cols-3 gap-3 mt-3">
@@ -966,186 +1451,340 @@ export default function ReferralAnalyticsPage() {
               </div>
             </div>
           )}
-          <InsightBox text={demoStats ? `Employees aged ${demoStats.topAgeGroup?.ageGroup || ''} are getting referred the most — ${formatNum(demoStats.topAgeGroup?.total || 0)} referrals so far. ${demoStats.topGender?.gender || ''} employees make up the majority. Focus health programs on these groups for the biggest impact.` : 'Loading the breakdown by age and gender...'} />
+          <InsightBox text={demoStats ? `Top: ${demoStats.topAgeGroup?.ageGroup || ''} (${formatNum(demoStats.topAgeGroup?.total || 0)}) · mostly ${demoStats.topGender?.gender || ''}.` : 'Loading…'} />
         </CVCard>}
 
-        {/* Referral Volume by Specialty & Clinic Availability */}
+        {/* Referral Volume by Specialty & Location */}
         {isChartVisible("locationBySpecialty") && <CVCard
           accentColor={"#4f46e5"}
           title="Referral Volume by Specialty & Location"
-          subtitle="How many referrals each location is sending out, split between specialties offered in your clinic and ones patients have to go elsewhere for."
-          tooltipText="Each bar is one location. The purple segments are referrals to specialties offered at your clinic. The brown/orange segments are specialties patients have to visit outside. Tall brown bars mean that location relies heavily on outside doctors — a chance to bring those services in-house."
+          subtitle={clinicChartMode === "specialtyOnly" ? `Referral volume by destination specialty at ${locationBySpecialtyData[0]?.location || "your clinic"}` : clinicChartMode === "heatmap" ? "Per-clinic referral volumes — colour intensity grades by referral count" : "Where the referral pressure sits — per-clinic volume split by destination specialty"}
+          tooltipText="Per-clinic referral volume by destination specialty. View adapts to clinic count: a single-clinic specialty bar chart for 1 clinic, a heatmap for 2-4 clinics, and stacked bars for 5+ clinics."
+          chartId="locationBySpecialty"
           chartData={charts?.locationBySpecialty}
           chartTitle="Referral Volume by Specialty & Location"
-          chartDescription="How many referrals each location sends out, split into in-clinic specialties (purple) and outside-only specialties (brown). Useful for spotting where adding new on-site services would help most."
-          comments={[{ id: "kam-locspec-1", author: "HCL KAM", text: "Pune leads in total referral volume, driven largely by Physiotherapy and Orthopaedics. External-only specialties like Psychiatry and Radiology present expansion opportunities — adding even part-time on-site coverage at high-volume locations could improve conversion rates by 15-20%.", date: "Feb 2025", isKAM: true }]}
+          chartDescription="Adaptive view of per-clinic referral volume by destination specialty"
+          tableData={locationTable}
+
         >
-          <div className="flex items-center justify-end gap-2 mb-3">
-            <div className="inline-flex items-center gap-1 rounded-lg px-1 py-0.5" style={{ backgroundColor: T.borderLight }}>
-              {([["current", "Current State"], ["future", "Future View"]] as const).map(([key, label]) => {
-                const isActive = viewModeLoc === key;
-                const isFuture = key === "future";
-                const activeBg = isFuture ? "linear-gradient(135deg, #4f46e5 0%, #6d28d9 100%)" : "#fff";
-                const activeColor = isFuture ? "#fff" : T.textPrimary;
-                const activeShadow = isFuture
-                  ? "0 6px 14px -4px rgba(79,70,229,0.45), inset 0 1px 0 rgba(255,255,255,0.25)"
-                  : "0 1px 2px rgba(0,0,0,0.06)";
-                return (
-                  <button key={key} onClick={() => setViewModeLoc(key)}
-                    className="px-3 py-1.5 text-[11px] font-semibold rounded-md transition-all"
-                    style={{
-                      background: isActive ? activeBg : "transparent",
-                      color: isActive ? activeColor : (isFuture ? "#4f46e5" : T.textMuted),
-                      boxShadow: isActive ? activeShadow : undefined,
-                      letterSpacing: isFuture && isActive ? "0.04em" : undefined,
-                    }}>
-                    {label}
-                  </button>
-                );
-              })}
+          {clinicChartMode !== "specialtyOnly" && (
+            <div className="flex flex-wrap gap-x-3 gap-y-1 mb-2 mt-2">
+              {topBarSpecs.map((spec: string, i: number) => (
+                <div key={spec} className="flex items-center gap-1">
+                  <span style={{ width: 8, height: 8, borderRadius: "50%", background: SPECIALTY_COLORS[spec] || TREEMAP_COLORS[i % TREEMAP_COLORS.length], display: "inline-block", flexShrink: 0 }} />
+                  <span style={{ fontSize: 10, color: T.textMuted }}>{spec}</span>
+                </div>
+              ))}
             </div>
-            <ResetFilter visible={viewModeLoc !== "current"} onClick={() => setViewModeLoc("current")} />
-          </div>
-          {(() => {
-            const locations = (charts?.locationBySpecialty || []).map((d: any) => d.location);
-            const locData = charts?.locationBySpecialty || [];
+          )}
 
-            const clinicSpecs = topBarSpecs.filter((s) => specAvailability[s]);
-            const externalSpecs = viewModeLoc === "current" ? [] : topBarSpecs.filter((s) => !specAvailability[s]);
-
-            // Interpolate hex colors for a dark→light gradient palette of n steps
-            const buildPalette = (darkHex: string, lightHex: string, n: number): string[] => {
-              if (n === 0) return [];
-              const parse = (h: string) => [parseInt(h.slice(1,3),16), parseInt(h.slice(3,5),16), parseInt(h.slice(5,7),16)];
-              const toHex = (v: number) => v.toString(16).padStart(2,"0");
-              const [r1,g1,b1] = parse(darkHex);
-              const [r2,g2,b2] = parse(lightHex);
-              return Array.from({length:n}, (_,i) => {
-                const t = n===1 ? 0 : i/(n-1);
-                return `#${toHex(Math.round(r1+(r2-r1)*t))}${toHex(Math.round(g1+(g2-g1)*t))}${toHex(Math.round(b1+(b2-b1)*t))}`;
-              });
-            };
-
-            const CLINIC_PALETTE  = buildPalette("#3730A3", "#C7D2FE", clinicSpecs.length);
-            const EXTERNAL_PALETTE = buildPalette("#92400E", "#FDE8C8", externalSpecs.length);
-
-            // Per-location sorted specialty lists: index 0 = highest volume = bottom of stack = darkest
-            const clinicByRank: string[][] = locData.map((d: any) =>
-              [...clinicSpecs].sort((a, b) => (d[b] || 0) - (d[a] || 0))
-            );
-            const externalByRank: string[][] = locData.map((d: any) =>
-              [...externalSpecs].sort((a, b) => (d[b] || 0) - (d[a] || 0))
-            );
-
-            // Build rank-slot series: series[rank] carries the value of whichever specialty
-            // occupies that rank slot in each location — so physical position = volume rank
-            const series: any[] = [
-              ...Array.from({ length: clinicSpecs.length }, (_, rank) => ({
-                name: `clinic_r${rank}`,
-                type: "bar",
-                stack: "clinic",
-                barMaxWidth: 48,
-                barGap: "20%",
-                legendHoverLink: false,
-                emphasis: { disabled: true },
-                itemStyle: { color: CLINIC_PALETTE[rank] },
-                data: locData.map((d: any, j: number) => {
-                  const spec = clinicByRank[j][rank];
-                  return spec ? { value: d[spec] || 0, specName: spec } : { value: 0, specName: "" };
-                }),
-              })),
-              ...Array.from({ length: externalSpecs.length }, (_, rank) => ({
-                name: `external_r${rank}`,
-                type: "bar",
-                stack: "external",
-                barMaxWidth: 48,
-                legendHoverLink: false,
-                emphasis: { disabled: true },
-                itemStyle: { color: EXTERNAL_PALETTE[rank] },
-                data: locData.map((d: any, j: number) => {
-                  const spec = externalByRank[j][rank];
-                  return spec ? { value: d[spec] || 0, specName: spec } : { value: 0, specName: "" };
-                }),
-              })),
-            ];
-
+          {/* ── 1 clinic: horizontal specialty bar (no clinic axis) ── */}
+          {clinicChartMode === "specialtyOnly" && (() => {
+            const row = locationBySpecialtyData[0] || {};
+            const items = topBarSpecs
+              .map((spec: string, i: number) => ({
+                spec,
+                value: Number(row[spec]) || 0,
+                fill: SPECIALTY_COLORS[spec] || TREEMAP_COLORS[i % TREEMAP_COLORS.length],
+              }))
+              .filter((d) => d.value > 0)
+              .sort((a, b) => b.value - a.value);
+            const max = items[0]?.value || 1;
+            const total = items.reduce((s, d) => s + d.value, 0);
+            const top = items[0];
+            const top3Share = total > 0 ? Math.round((items.slice(0, 3).reduce((s, d) => s + d.value, 0) / total) * 100) : 0;
+            const tail = items.slice(3);
+            const tailShare = total > 0 ? Math.round((tail.reduce((s, d) => s + d.value, 0) / total) * 100) : 0;
+            const barRowHeight = items.length <= 4 ? 36 : items.length <= 6 ? 30 : items.length <= 9 ? 24 : 20;
             return (
-              <div className="overflow-x-auto">
-                <div style={{ height: 400, minWidth: Math.max(600, locations.length * 130) }}>
+              <div className="flex flex-col flex-1 mt-2">
+                <div className="flex items-baseline justify-between mb-3">
+                  <p className="text-[10px] font-semibold uppercase tracking-[0.08em]" style={{ color: T.textMuted }}>Total referrals</p>
+                  <p className="text-[20px] font-extrabold tracking-[-0.02em]" style={{ color: "#4f46e5", fontVariantNumeric: "tabular-nums" }}>{formatNum(total)}</p>
+                </div>
+                <div className="flex flex-col gap-2 flex-1 justify-center">
+                  {items.map((d) => {
+                    const pct = total > 0 ? (d.value / total) * 100 : 0;
+                    return (
+                      <div key={d.spec} className="flex items-center gap-3">
+                        <div className="text-[12px] font-medium truncate" style={{ width: 140, color: T.textPrimary }} title={d.spec}>{d.spec}</div>
+                        <div className="flex-1 rounded-md overflow-hidden" style={{ height: barRowHeight, backgroundColor: "#F1F5F9" }}>
+                          <div style={{ width: `${(d.value / max) * 100}%`, height: "100%", backgroundColor: d.fill, borderRadius: 6, transition: "width 200ms ease" }} />
+                        </div>
+                        <div className="text-[12px] font-bold tabular-nums" style={{ width: 60, textAlign: "right", color: T.textPrimary }}>{formatNum(d.value)}</div>
+                        <div className="text-[10.5px] tabular-nums" style={{ width: 42, textAlign: "right", color: T.textMuted }}>{pct.toFixed(0)}%</div>
+                      </div>
+                    );
+                  })}
+                </div>
+                {items.length === 0 ? (
+                  <p className="text-center text-[12px] py-12" style={{ color: T.textMuted }}>No specialty data for this clinic in the current filter window.</p>
+                ) : (
+                  <div className="grid grid-cols-3 gap-2.5 mt-5">
+                    <div className="rounded-xl px-3 py-3" style={{ background: "linear-gradient(135deg, #4f46e5, #6d28d9)", color: "#fff" }}>
+                      <p className="text-[9px] font-semibold uppercase tracking-[0.1em] opacity-80">Top Specialty</p>
+                      <p className="text-[15px] font-extrabold leading-tight tracking-[-0.01em] mt-1 truncate">{top?.spec || "—"}</p>
+                      <p className="text-[10.5px] mt-0.5 opacity-90 tabular-nums">{top ? `${formatNum(top.value)} referrals` : ""}</p>
+                    </div>
+                    <div className="rounded-xl px-3 py-3" style={{ background: "linear-gradient(135deg, #0d9488, #14b8a6)", color: "#fff" }}>
+                      <p className="text-[9px] font-semibold uppercase tracking-[0.1em] opacity-80">Specialties</p>
+                      <p className="text-[18px] font-extrabold leading-tight tracking-[-0.01em] mt-1 tabular-nums">{items.length}</p>
+                      <p className="text-[10.5px] mt-0.5 opacity-90">in active use</p>
+                    </div>
+                    <div className="rounded-xl px-3 py-3" style={{ background: "linear-gradient(135deg, #7c3aed, #a855f7)", color: "#fff" }}>
+                      <p className="text-[9px] font-semibold uppercase tracking-[0.1em] opacity-80">Top 3 Share</p>
+                      <p className="text-[18px] font-extrabold leading-tight tracking-[-0.01em] mt-1 tabular-nums">{top3Share}%</p>
+                      <p className="text-[10.5px] mt-0.5 opacity-90 tabular-nums">{tail.length > 0 ? `tail: ${tailShare}%` : "no tail"}</p>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          {/* ── 2-4 clinics: heatmap + stat strip ── */}
+          {clinicChartMode === "heatmap" && (() => {
+            const locations = locationBySpecialtyData.map((r: any) => r.location as string);
+            const cells: Array<[number, number, number]> = [];
+            let maxVal = 0;
+            const locTotals = new Array<number>(locations.length).fill(0);
+            const specTotals = new Array<number>(topBarSpecs.length).fill(0);
+            for (let li = 0; li < locations.length; li++) {
+              for (let si = 0; si < topBarSpecs.length; si++) {
+                const v = Number(locationBySpecialtyData[li][topBarSpecs[si]]) || 0;
+                cells.push([si, li, v]);
+                locTotals[li] += v;
+                specTotals[si] += v;
+                if (v > maxVal) maxVal = v;
+              }
+            }
+            const total = locTotals.reduce((s, v) => s + v, 0);
+            const topLocIdx = locTotals.reduce((m, v, i) => (v > locTotals[m] ? i : m), 0);
+            const topSpecIdx = specTotals.reduce((m, v, i) => (v > specTotals[m] ? i : m), 0);
+            const topLoc = { name: locations[topLocIdx] || "—", count: locTotals[topLocIdx] || 0 };
+            const topSpec = { name: topBarSpecs[topSpecIdx] || "—", count: specTotals[topSpecIdx] || 0 };
+            return (
+              <div className="flex flex-col flex-1 mt-2">
+                <div className="flex-1" style={{ minHeight: 260 }}>
                   <ReactECharts
-                    style={{ height: "100%", width: "100%" }}
+                    style={{ height: "100%", width: "100%", minHeight: 260 }}
                     option={{
                       tooltip: {
-                        trigger: "item",
+                        position: "top",
                         backgroundColor: "#fff",
                         borderColor: T.border,
                         borderWidth: 1,
-                        padding: [12, 16],
-                        textStyle: { fontSize: 12, fontFamily: "var(--font-inter), system-ui, sans-serif", color: T.textPrimary },
-                        extraCssText: "border-radius:12px;box-shadow:0 4px 20px rgba(0,0,0,0.10);",
-                        formatter: (params: any) => {
-                          const val = params?.data?.value ?? params?.value ?? 0;
-                          if (!params || val === 0) return "";
-                          const specName: string = params?.data?.specName || "";
-                          const isClinic = params.seriesName?.startsWith("clinic_");
-                          const accentColor = isClinic ? "#4338CA" : "#92400E";
-                          const tag = isClinic ? "Available in Clinic" : "External Only";
-                          // rank is encoded in series name as clinic_r0, clinic_r1, etc.
-                          const rank = parseInt(params.seriesName?.split("_r")[1] ?? "0", 10);
-                          const groupSize = isClinic ? clinicSpecs.length : externalSpecs.length;
-                          const rankLabel = rank === 0 ? "Highest volume in location" : rank === groupSize - 1 ? "Lowest volume in location" : `#${rank + 1} by volume`;
-                          return (
-                            `<div style="font-weight:700;font-size:13px;margin-bottom:6px;color:${T.textPrimary}">${params.name}</div>` +
-                            `<div style="color:${accentColor};margin-bottom:4px;font-weight:600">${specName}</div>` +
-                            `<div style="display:flex;justify-content:space-between;gap:16px">` +
-                            `<span style="color:${T.textMuted};font-size:11px">${tag}</span>` +
-                            `<span style="font-weight:700;font-size:13px;color:${accentColor}">${formatNum(val)}</span>` +
-                            `</div>` +
-                            `<div style="font-size:10px;color:${T.textMuted};margin-top:4px">${rankLabel}</div>`
-                          );
+                        textStyle: { fontSize: 12, color: T.textPrimary },
+                        extraCssText: "border-radius:12px;box-shadow:0 4px 12px rgba(0,0,0,0.08);",
+                        formatter: (p: any) => {
+                          const arr = Array.isArray(p.data) ? p.data : p.data.value;
+                          const [x, y, v] = arr;
+                          return `<strong>${locations[y]}</strong><br/>${topBarSpecs[x]}: <strong>${formatNum(v)}</strong>`;
                         },
                       },
-                      legend: { show: false },
-                      grid: { left: 60, right: 16, top: 16, bottom: 40 },
+                      grid: { left: 8, right: 16, top: 24, bottom: 16, containLabel: true },
                       xAxis: {
                         type: "category",
-                        data: locations,
-                        axisLabel: { fontSize: 11, fontFamily: "var(--font-inter), system-ui, sans-serif", color: T.textSecondary, fontWeight: 500 },
+                        data: topBarSpecs,
                         axisTick: { show: false },
-                        axisLine: { lineStyle: { color: T.border } },
+                        axisLine: { lineStyle: { color: T.borderLight } },
+                        axisLabel: { fontSize: 10, color: T.textMuted, rotate: 25, interval: 0 },
+                        splitArea: { show: false },
                       },
                       yAxis: {
-                        type: "value",
-                        name: "Referral Count",
-                        nameTextStyle: { fontSize: 11, color: T.textMuted, fontFamily: "var(--font-inter), system-ui, sans-serif", padding: [0, 0, 8, 0] },
-                        axisLabel: { fontSize: 11, fontFamily: "var(--font-inter), system-ui, sans-serif", color: T.textMuted },
-                        splitLine: { lineStyle: { color: T.borderLight, type: "dashed" } },
-                        axisLine: { show: false },
+                        type: "category",
+                        data: locations,
                         axisTick: { show: false },
+                        axisLine: { lineStyle: { color: T.borderLight } },
+                        axisLabel: { fontSize: 11, color: T.textPrimary, fontWeight: 600 },
                       },
-                      series,
+                      visualMap: {
+                        min: 0,
+                        max: maxVal || 1,
+                        show: false,
+                        inRange: { color: ["#EEF2FF", "#A5B4FC", "#6366F1", "#4338CA", "#312E81"] },
+                      },
+                      series: [{
+                        type: "heatmap",
+                        data: cells.map(([x, y, v]) => {
+                          const t = maxVal > 0 ? v / maxVal : 0;
+                          const palette = ["#EEF2FF", "#A5B4FC", "#6366F1", "#4338CA", "#312E81"];
+                          const fill = v === 0 ? "#F8FAFC" : palette[Math.min(palette.length - 1, Math.floor(t * palette.length))];
+                          const textColor = t >= 0.5 ? "#FFFFFF" : "#0F172A";
+                          return {
+                            value: [x, y, v],
+                            itemStyle: { color: fill, borderColor: "#fff", borderWidth: 2, borderRadius: 6 },
+                            label: { color: textColor },
+                          };
+                        }),
+                        label: {
+                          show: true,
+                          fontSize: 10,
+                          fontWeight: 700,
+                          formatter: (p: any) => p.data.value[2] > 0 ? formatNum(p.data.value[2]) : "",
+                        },
+                        emphasis: { itemStyle: { shadowBlur: 8, shadowColor: "rgba(79,70,229,0.4)" } },
+                      }],
                     }}
                   />
+                </div>
+                <div className="grid grid-cols-3 gap-2.5 mt-4">
+                  <div className="rounded-xl px-3 py-3" style={{ background: "linear-gradient(135deg, #4f46e5, #6d28d9)", color: "#fff" }}>
+                    <p className="text-[9px] font-semibold uppercase tracking-[0.1em] opacity-80">Top Clinic</p>
+                    <p className="text-[14px] font-extrabold leading-tight tracking-[-0.01em] mt-1 truncate" title={topLoc.name}>{topLoc.name}</p>
+                    <p className="text-[10.5px] mt-0.5 opacity-90 tabular-nums">{formatNum(topLoc.count)} referrals</p>
+                  </div>
+                  <div className="rounded-xl px-3 py-3" style={{ background: "linear-gradient(135deg, #0d9488, #14b8a6)", color: "#fff" }}>
+                    <p className="text-[9px] font-semibold uppercase tracking-[0.1em] opacity-80">Top Specialty</p>
+                    <p className="text-[14px] font-extrabold leading-tight tracking-[-0.01em] mt-1 truncate" title={topSpec.name}>{topSpec.name}</p>
+                    <p className="text-[10.5px] mt-0.5 opacity-90 tabular-nums">{formatNum(topSpec.count)} referrals</p>
+                  </div>
+                  <div className="rounded-xl px-3 py-3" style={{ background: "linear-gradient(135deg, #7c3aed, #a855f7)", color: "#fff" }}>
+                    <p className="text-[9px] font-semibold uppercase tracking-[0.1em] opacity-80">Total</p>
+                    <p className="text-[18px] font-extrabold leading-tight tracking-[-0.01em] mt-1 tabular-nums">{formatNum(total)}</p>
+                    <p className="text-[10.5px] mt-0.5 opacity-90 tabular-nums">{locations.length} clinics · {topBarSpecs.length} specialties</p>
+                  </div>
                 </div>
               </div>
             );
           })()}
-          <div className="flex items-center gap-6 mt-3 text-[12px] font-medium" style={{ color: T.textSecondary }}>
-            <div className="flex items-center gap-2">
-              <div className="w-10 h-3 rounded-sm" style={{ background: "linear-gradient(90deg, #3730A3, #C7D2FE)" }} />
-              <span>Available in Clinic — dark = highest volume</span>
+
+          {/* ── 5+ clinics: existing stacked bar ── */}
+          {clinicChartMode === "bar" && <div className="overflow-x-auto">
+            <div style={{ height: 420, minWidth: Math.max(600, (charts?.locationBySpecialty?.length || 6) * 80) }}>
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={locationBySpecialtyData} margin={{ top: 56, right: 10, left: 0, bottom: 45 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke={T.borderLight} />
+                  <XAxis dataKey="location" tick={{ fontSize: 10, fill: T.textMuted }} interval={0} angle={-25} textAnchor="end" />
+                  <YAxis tick={{ fontSize: 11, fill: T.textMuted }} domain={[0, (dataMax: number) => { const padded = dataMax * 1.1; const mag = Math.pow(10, Math.floor(Math.log10(padded))); return Math.ceil(padded / mag) * mag; }]} />
+                  <RechartsTooltip
+                    content={({ active, payload, label }: any) => {
+                      if (!active || !payload?.length) return null;
+                      const isOthers = label === "Others";
+                      const breakdown = isOthers ? (charts?.othersBreakdown || []) : [];
+                      const othersTotal = breakdown.reduce((s: number, b: any) => s + (b.total || 0), 0);
+                      return (
+                        <div style={{ background: "#fff", border: `1px solid ${T.border}`, borderRadius: 12, padding: "10px 14px", fontSize: 12, boxShadow: "0 4px 12px rgba(0,0,0,0.08)", maxWidth: 260 }}>
+                          <div style={{ fontWeight: 700, marginBottom: 6 }}>{label}</div>
+                          {payload.filter((p: any) => p.value > 0).map((p: any) => (
+                            <div key={p.name} style={{ display: "flex", justifyContent: "space-between", gap: 16, marginBottom: 2 }}>
+                              <span style={{ color: p.color }}>{p.name}</span>
+                              <span style={{ fontWeight: 600 }}>{formatNum(p.value)}</span>
+                            </div>
+                          ))}
+                          {isOthers && breakdown.length > 0 && (
+                            <div style={{ borderTop: `1px solid ${T.borderLight}`, marginTop: 6, paddingTop: 6, fontSize: 11, color: T.textSecondary }}>
+                              <div><strong>{breakdown.length}</strong> locations · <strong>{formatNum(othersTotal)}</strong> referrals</div>
+                              <div style={{ marginTop: 4, color: T.textMuted }}>See breakdown panel below ↓</div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    }}
+                  />
+                  {topBarSpecs.map((spec: string, i: number) => {
+                    const isLast = i === topBarSpecs.length - 1;
+                    return (
+                      <Bar
+                        key={spec}
+                        dataKey={spec}
+                        name={spec}
+                        stackId="a"
+                        fill={SPECIALTY_COLORS[spec] || TREEMAP_COLORS[i % TREEMAP_COLORS.length]}
+                        maxBarSize={50}
+                        minPointSize={2}
+                        radius={isLast ? [3, 3, 0, 0] : undefined}
+                        onClick={(d: any) => { if (d?.location === "Others") { setOthersSearch(""); setOthersModalOpen(true); } }}
+                        style={{ cursor: "pointer" }}
+                      >
+                        {isLast && (
+                          <LabelList
+                            dataKey="__total"
+                            content={(props: any) => {
+                              const { x, y, width, value } = props;
+                              const n = Number(value);
+                              if (!n || n <= 0) return null;
+                              const text = formatNum(n);
+                              const cx = Number(x) + Number(width) / 2;
+                              const barTop = Number(y);
+                              const h = 18;
+                              const gap = 10;
+                              const w = Math.max(36, text.length * 6 + 14);
+                              const rectY = barTop - h - gap;
+                              const textY = rectY + h / 2 + 4;
+                              return (
+                                <g>
+                                  <rect x={cx - w / 2} y={rectY} width={w} height={h} rx={4} ry={4} fill="#fff" stroke={T.borderLight} />
+                                  <text x={cx} y={textY} textAnchor="middle" fontSize={11} fontWeight={700} fill={T.textPrimary}>{text}</text>
+                                </g>
+                              );
+                            }}
+                          />
+                        )}
+                      </Bar>
+                    );
+                  })}
+                </BarChart>
+              </ResponsiveContainer>
             </div>
-            {viewModeLoc === "future" && (
-              <div className="flex items-center gap-2">
-                <div className="w-10 h-3 rounded-sm" style={{ background: "linear-gradient(90deg, #92400E, #FDE8C8)" }} />
-                <span>External Only — dark = highest volume</span>
-              </div>
-            )}
-          </div>
-          <InsightBox text={viewModeLoc === "current"
-            ? "See which locations are sending out the most referrals to in-clinic specialties. The darkest piece in each bar is the busiest specialty at that location."
-            : "Compare locations side by side. The purple bar is in-clinic specialties; the brown bar is referrals going outside. Where the brown bar is tall, your patients are leaving the clinic a lot — a strong case for bringing those services on-site."} />
+          </div>}
+          {clinicChartMode === "bar" && (charts?.othersBreakdown?.length ?? 0) > 0 && (() => {
+            const list = charts?.othersBreakdown || [];
+            const total = list.reduce((s: number, b: any) => s + (b.total || 0), 0);
+            return (
+              <button
+                onClick={() => { setOthersSearch(""); setOthersModalOpen(true); }}
+                className="mt-3 w-full flex items-center justify-between gap-3 rounded-lg border px-4 py-2.5 text-left transition hover:shadow-sm hover:border-indigo-300"
+                style={{ borderColor: T.border, background: "#fafafa" }}
+              >
+                <div className="flex items-center gap-2 text-xs" style={{ color: T.textSecondary }}>
+                  <span className="inline-block w-2.5 h-2.5 rounded-full" style={{ background: "#a1a1aa" }} />
+                  <span>
+                    <strong style={{ color: T.textPrimary }}>Others:</strong> {list.length} smaller sites · <strong style={{ color: T.textPrimary }}>{formatNum(total)}</strong> referrals
+                  </span>
+                </div>
+                <span className="text-[11px] font-semibold" style={{ color: "#4f46e5" }}>View breakdown →</span>
+              </button>
+            );
+          })()}
+          <InsightBox text="Each bar = one clinic, split by referred-to specialty; number = clinic total." />
         </CVCard>}
+
+
+        <Dialog open={othersModalOpen} onOpenChange={setOthersModalOpen}>
+          <DialogContent className="max-w-md">
+            <DialogHeader>
+              <DialogTitle>Others — Location Breakdown</DialogTitle>
+            </DialogHeader>
+            {(() => {
+              const list = charts?.othersBreakdown || [];
+              const total = list.reduce((s: number, b: any) => s + (b.total || 0), 0);
+              const q = othersSearch.trim().toLowerCase();
+              const filtered = q ? list.filter((b: any) => b.location.toLowerCase().includes(q)) : list;
+              return (
+                <>
+                  <div className="text-xs mb-3" style={{ color: T.textSecondary }}>
+                    <strong>{list.length}</strong> smaller sites grouped · <strong>{formatNum(total)}</strong> total referrals
+                  </div>
+                  <Input placeholder="Search location…" value={othersSearch} onChange={(e) => setOthersSearch(e.target.value)} className="mb-3" />
+                  <ScrollArea className="h-[360px] pr-3">
+                    <div className="space-y-1">
+                      {filtered.map((b: any) => (
+                        <div key={b.location} className="flex items-center justify-between py-1.5 px-2 rounded hover:bg-gray-50 text-sm">
+                          <span style={{ color: T.textSecondary }}>{b.location}</span>
+                          <span className="font-semibold tabular-nums" style={{ color: T.textPrimary }}>{formatNum(b.total)}</span>
+                        </div>
+                      ))}
+                      {filtered.length === 0 && (
+                        <div className="text-xs text-center py-6" style={{ color: T.textMuted }}>No locations match &ldquo;{othersSearch}&rdquo;</div>
+                      )}
+                    </div>
+                  </ScrollArea>
+                </>
+              );
+            })()}
+          </DialogContent>
+        </Dialog>
       </div>}
     </div>
   );

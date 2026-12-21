@@ -24,6 +24,8 @@ interface PageGlanceBoxProps {
   chartSummaries?: Record<string, unknown>;
   fallbackSummary: string;
   fallbackChips: ChipData[];
+  /** Show the summary as one bullet per sentence instead of a paragraph. */
+  bullets?: boolean;
 }
 
 export function PageGlanceBox({
@@ -33,6 +35,7 @@ export function PageGlanceBox({
   chartSummaries,
   fallbackSummary,
   fallbackChips,
+  bullets = false,
 }: PageGlanceBoxProps) {
   const { activeClientId } = useAuth();
   const [summary, setSummary] = useState(fallbackSummary);
@@ -112,7 +115,22 @@ export function PageGlanceBox({
         )}
         {loading && <Loader2 size={14} className="animate-spin" style={{ color: "rgba(255,255,255,0.6)" }} />}
       </div>
-      <p className="text-[13px] leading-relaxed opacity-90">{summary}</p>
+      {bullets ? (
+        <ul className="space-y-1.5">
+          {summary
+            .split(/(?<=[.!?])\s+/)
+            .map((point) => point.trim())
+            .filter(Boolean)
+            .map((point, i) => (
+              <li key={i} className="flex items-start gap-2.5">
+                <span className="mt-[7px] h-1.5 w-1.5 flex-shrink-0 rounded-full" style={{ backgroundColor: "rgba(255,255,255,0.65)" }} />
+                <p className="text-[13px] leading-relaxed opacity-90">{point}</p>
+              </li>
+            ))}
+        </ul>
+      ) : (
+        <p className="text-[13px] leading-relaxed opacity-90">{summary}</p>
+      )}
       {chips.length > 0 && (
         <div className="flex items-center gap-3 mt-4 flex-wrap">
           {chips.map((chip, i) => (

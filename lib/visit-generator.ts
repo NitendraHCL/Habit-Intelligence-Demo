@@ -453,6 +453,8 @@ function generate(cugCode: string): CugData {
 
   const appointments: AppointmentRow[] = [];
   let totalVisits = 0;
+  let malePsychDraws = 0;
+  let femaleGpDraws = 0;
 
   // Iterate day by day
   const d = new Date(START);
@@ -508,7 +510,16 @@ function generate(cugCode: string): CugData {
       used.add(pidx);
 
       const p = patients[pidx];
-      const spec = wpick(rng, cfg.specialties, cfg.specWeights);
+      let spec = wpick(rng, cfg.specialties, cfg.specWeights);
+      // Men use the psychologist less than women do. Every second psychologist
+      // visit drawn for a man becomes a GP visit, and every fourth GP visit
+      // drawn for a woman becomes a psychologist visit. Counter-based, so it
+      // stays deterministic and does not disturb the random sequence.
+      if (spec === "Psychologist" && p.gender === "Male") {
+        if (malePsychDraws++ % 2 === 0) spec = "General Physician";
+      } else if (spec === "General Physician" && p.gender === "Female") {
+        if (femaleGpDraws++ % 4 === 0) spec = "Psychologist";
+      }
       const conds = CONDITIONS[spec];
       const cond = conds[Math.floor(rng() * conds.length)];
       const fac = wpick(rng, cfg.facilities, cfg.facilityWeights);
