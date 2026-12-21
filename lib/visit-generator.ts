@@ -30,6 +30,8 @@ function wpick<T>(rng: () => number, items: T[], w: number[]): T {
 
 const START = new Date(2024, 0, 1);
 const END = new Date(2026, 3, 10);
+/** Year-on-year growth in daily clinic visits for clients with fixed totals. */
+const YEARLY_GROWTH = 0.1;
 
 function fmtDate(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -387,7 +389,10 @@ function generate(cugCode: string): CugData {
     while (probe <= END) {
       const base = cfg.dailyMin + Math.floor(rng() * (cfg.dailyMax - cfg.dailyMin + 1));
       const jitter = 0.92 + rng() * 0.16;
-      shape.push(Math.max(0.01, base * DOW_MULT[probe.getDay()] * MONTH_MULT[probe.getMonth()] * jitter));
+      // Clinic use grows steadily, so one year is not a copy of the last. The
+      // days are rescaled to the fixed total below, so the totals do not move.
+      const growth = 1 + YEARLY_GROWTH * (shape.length / 365);
+      shape.push(Math.max(0.01, base * DOW_MULT[probe.getDay()] * MONTH_MULT[probe.getMonth()] * jitter * growth));
       probe.setDate(probe.getDate() + 1);
     }
     const shapeSum = shape.reduce((s, v) => s + v, 0) || 1;
